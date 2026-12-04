@@ -145,8 +145,8 @@ export function AppConfigModal({ noticeOpen }: { noticeOpen: boolean }) {
         clearPromptContinue();
     }}>
         <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-[1000] flex items-center justify-center overflow-y-auto bg-black/45 px-2">
-                <Dialog.Content ref={dialog} aria-describedby={undefined} className={`${styles.settings} ${styles.channels} workbench-dialog relative w-full max-w-[1320px] rounded-2xl bg-(--workbench-elevated-panel) text-(--workbench-elevated-text) outline-none`}
+            <Dialog.Overlay className="fixed inset-0 z-[1000] flex items-center justify-center overflow-y-auto bg-black/45 px-2 backdrop-blur-[2px]">
+                <Dialog.Content ref={dialog} aria-describedby={undefined} className={`${styles.settings} ${styles.channels} workbench-dialog relative w-full max-w-[1260px] overflow-hidden rounded-2xl border border-border/60 bg-(--workbench-elevated-panel) text-(--workbench-elevated-text) shadow-2xl outline-none`}
                     onOpenAutoFocus={() => { if (document.activeElement instanceof HTMLElement && !dialog.current?.contains(document.activeElement)) returnFocus.current = document.activeElement; }}
                     onCloseAutoFocus={(event) => {
                         event.preventDefault();
@@ -162,9 +162,9 @@ export function AppConfigModal({ noticeOpen }: { noticeOpen: boolean }) {
                         else event.stopPropagation();
                     }}
                     onPointerDownOutside={(event) => { if (noticeOpen) event.preventDefault(); }}>
-                    <header className="flex items-center justify-between border-b border-(--channel-line) py-[18px] pr-3 pl-6">
+                    <header className="flex items-center justify-between border-b border-(--channel-line) py-4 pr-3 pl-6">
                         <Dialog.Title className="m-0 text-base leading-6 font-semibold">设置</Dialog.Title>
-                        <Dialog.Close aria-label="关闭" className="absolute top-3.5 right-3.5 grid size-8 cursor-pointer place-items-center rounded text-(--channel-tertiary) hover:bg-muted hover:text-foreground"><X aria-hidden className="size-4" /></Dialog.Close>
+                        <Dialog.Close aria-label="关闭" className="absolute top-3.5 right-3.5 grid size-8 cursor-pointer place-items-center rounded-full text-(--channel-tertiary) transition hover:bg-muted hover:text-foreground"><X aria-hidden className="size-4" /></Dialog.Close>
                     </header>
                     {isConfigOpen && <AppConfigPanel />}
                 </Dialog.Content>

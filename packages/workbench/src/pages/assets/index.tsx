@@ -1,5 +1,5 @@
 import { assetKindLabels } from "@workbench/constant/labels";
-import { Check, Copy, Download, Folder, FolderPlus, ListChecks, LoaderCircle, MoreHorizontal, MoveRight, PencilLine, Search, Trash2, Upload, X } from "lucide-react";
+import { Check, Copy, Download, Folder, FolderPlus, ListChecks, LoaderCircle, Maximize2, MoreHorizontal, MoveRight, Search, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { toast } from "sonner";
 import { saveAs } from "file-saver";
@@ -7,12 +7,14 @@ import { Dialog, DropdownMenu } from "radix-ui";
 import { Button as AssetButton } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
+import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { ListEmpty } from "@workbench/components/ui/list-empty";
 import { AssetEditor } from "./asset-editor";
 import { AssetDialog } from "./asset-dialog";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 
 import { useCopyText } from "@workbench/hooks/use-copy-text";
+import { ImagePreview } from "@workbench/components/ui/image-preview-group";
 import { MediaPlayer } from "@workbench/components/media-player";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { formatBytes } from "@workbench/lib/image-utils";
@@ -360,44 +362,61 @@ export default function AssetsPage() {
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-stone-900 dark:text-stone-100">
-            <main className="min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] px-6 py-6 [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.14)_1px,transparent_1px)]"
+            <main className="min-h-0 flex-1 overflow-y-auto bg-gradient-to-b from-background via-background to-muted/40 px-6 py-6 dark:to-muted/20"
                 onContextMenu={(event) => {
                     if (event.target instanceof Element && event.target.closest("header, [data-asset-card], [data-folder-card]")) return;
                     openContextMenu(event, { kind: "blank" });
                 }}>
                 <div className="mx-auto w-full max-w-[1600px]">
                     <header className="asset-toolbar">
-                        <h1 className="asset-toolbar-title">我的资产</h1>
-
-                        <label className="asset-toolbar-search">
-                            <Search aria-hidden className="size-4 shrink-0 text-(--asset-secondary)" />
-                            <Input value={keyword} placeholder="搜索资产名" aria-label="搜索资产名" onChange={(event) => { setKeyword(event.target.value); setVisibleCount(assetPageSize); }} />
-                            {keyword && <button type="button" aria-label="清空搜索" className="asset-clear" onClick={() => { setKeyword(""); setVisibleCount(assetPageSize); }}><X aria-hidden className="size-3.5" /></button>}
-                        </label>
-
-                        <Select value={kindFilter} onValueChange={(value) => { setKindFilter(value as AssetKind | "all" | "folder"); setVisibleCount(assetPageSize); }}>
-                            <SelectTrigger className="asset-toolbar-select" aria-label="资产类型"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                                {(["all", "folder", "text", "image", "video", "audio"] as const).map((option) => <SelectItem key={option} value={option}>{kindFilterLabels[option]}</SelectItem>)}
-                            </SelectContent>
-                        </Select>
-
-                        <Select value={sort} onValueChange={(value) => { setSort(value as AssetSort); setVisibleCount(assetPageSize); }}>
-                            <SelectTrigger className="asset-toolbar-select" aria-label="排序方式"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                                {(Object.keys(sortLabels) as AssetSort[]).map((option) => <SelectItem key={option} value={option}>{sortLabels[option]}</SelectItem>)}
-                            </SelectContent>
-                        </Select>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <h1 className="asset-toolbar-title">我的资产</h1>
+                            <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="资产类型">
+                                {(["all", "folder", "image", "text", "video", "audio"] as const).map((option) => {
+                                    const active = kindFilter === option;
+                                    return (
+                                        <button
+                                            key={option}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={active}
+                                            onClick={() => { setKindFilter(option); setVisibleCount(assetPageSize); }}
+                                            className={cn(
+                                                "cursor-pointer rounded-full px-3 py-1 text-xs transition",
+                                                active
+                                                    ? "bg-foreground font-medium text-background"
+                                                    : "bg-foreground/[0.045] text-muted-foreground hover:bg-foreground/[0.09] hover:text-foreground",
+                                            )}
+                                        >
+                                            {option === "all" ? "全部" : kindFilterLabels[option]}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
 
                         <div className="asset-toolbar-actions">
-                            <AssetButton type="button" variant="outline" className="asset-toolbar-button" aria-pressed={selecting} onClick={() => selecting ? stopSelecting() : setSelecting(true)}>
-                                <ListChecks aria-hidden className="size-4" />批量选择
+                            <label className="asset-toolbar-search">
+                                <Search aria-hidden className="size-3.5 shrink-0 text-(--asset-secondary)" />
+                                <Input value={keyword} placeholder="搜索资产名" aria-label="搜索资产名" onChange={(event) => { setKeyword(event.target.value); setVisibleCount(assetPageSize); }} />
+                                {keyword && <button type="button" aria-label="清空搜索" className="asset-clear" onClick={() => { setKeyword(""); setVisibleCount(assetPageSize); }}><X aria-hidden className="size-3.5" /></button>}
+                            </label>
+
+                            <Select value={sort} onValueChange={(value) => { setSort(value as AssetSort); setVisibleCount(assetPageSize); }}>
+                                <SelectTrigger className="asset-toolbar-select" aria-label="排序方式"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    {(Object.keys(sortLabels) as AssetSort[]).map((option) => <SelectItem key={option} value={option}>{sortLabels[option]}</SelectItem>)}
+                                </SelectContent>
+                            </Select>
+
+                            <AssetButton type="button" variant="ghost" className="asset-toolbar-button" aria-pressed={selecting} onClick={() => selecting ? stopSelecting() : setSelecting(true)}>
+                                <ListChecks aria-hidden className="size-3.5" />批量选择
                             </AssetButton>
-                            <AssetButton type="button" variant="outline" className="asset-toolbar-button" onClick={() => setFolderDialog({ mode: "create", parentId: currentFolder === allAssetsFolderId ? null : currentFolder })}>
-                                <FolderPlus aria-hidden className="size-4" />新建文件夹
+                            <AssetButton type="button" variant="ghost" className="asset-toolbar-button" onClick={() => setFolderDialog({ mode: "create", parentId: currentFolder === allAssetsFolderId ? null : currentFolder })}>
+                                <FolderPlus aria-hidden className="size-3.5" />新建文件夹
                             </AssetButton>
                             <AssetButton type="button" className="asset-toolbar-button asset-toolbar-primary" aria-busy={uploading} disabled={uploading} onClick={() => uploadInputRef.current?.click()}>
-                                {uploading ? <LoaderCircle aria-hidden className="size-4 animate-spin" /> : <Upload aria-hidden className="size-4" />}导入资产
+                                {uploading ? <LoaderCircle aria-hidden className="size-3.5 animate-spin" /> : <Upload aria-hidden className="size-3.5" />}导入资产
                             </AssetButton>
                         </div>
                     </header>
@@ -427,14 +446,17 @@ export default function AssetsPage() {
                                 onContextMenu={(event) => openContextMenu(event, { kind: "folder", folder })} />)}
                         </div> : null}
 
-                        {visibleAssets.length ? <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
-                            {visibleAssets.map((asset) => (
-                                <AssetCard key={asset.id} asset={asset} selecting={selecting} selected={selected.has(asset.id)}
-                                    onSelect={() => toggleSelected(asset.id)}
-                                    onOpen={() => setPreviewAsset(asset)} menuItems={assetMenuItems(asset)}
-                                    onContextMenu={(event) => openContextMenu(event, { kind: "asset", asset })} />
-                            ))}
-                        </div> : null}
+                        {visibleAssets.length ? (
+                            <AssetMasonry
+                                assets={visibleAssets}
+                                selecting={selecting}
+                                selected={selected}
+                                onSelect={toggleSelected}
+                                onOpen={setPreviewAsset}
+                                menuItems={assetMenuItems}
+                                onContextMenu={(event, asset) => openContextMenu(event, { kind: "asset", asset })}
+                            />
+                        ) : null}
 
                         {!visibleFolders.length && !visibleAssets.length && <ListEmpty className="py-24" text={keyword.trim() ? "没有找到资产" : kindFilter === "folder" ? "没有找到文件夹" : currentFolder === allAssetsFolderId ? "还没有资产，上传文件或新建文件夹开始整理" : "这个文件夹还没有资产"} />}
 
@@ -499,6 +521,63 @@ function FolderCard({ folder, count, age, onOpen, onContextMenu }: {
     </article>;
 }
 
+const ASSET_MASONRY_BREAKPOINTS = [
+    ["(min-width: 96rem)", 5],
+    ["(min-width: 72rem)", 4],
+    ["(min-width: 48rem)", 3],
+    ["(min-width: 36rem)", 2],
+] as const;
+
+function AssetMasonry({
+    assets,
+    selecting,
+    selected,
+    onSelect,
+    onOpen,
+    menuItems,
+    onContextMenu,
+}: {
+    assets: Asset[];
+    selecting: boolean;
+    selected: Set<string>;
+    onSelect: (id: string) => void;
+    onOpen: (asset: Asset) => void;
+    menuItems: (asset: Asset) => ContextMenuItem[];
+    onContextMenu: (event: ReactMouseEvent<HTMLElement>, asset: Asset) => void;
+}) {
+    const [columnCount, setColumnCount] = useState(3);
+    useEffect(() => {
+        const queries = ASSET_MASONRY_BREAKPOINTS.map(([query, count]) => [window.matchMedia(query), count] as const);
+        const update = () => setColumnCount(queries.find(([query]) => query.matches)?.[1] ?? 1);
+        update();
+        queries.forEach(([query]) => query.addEventListener("change", update));
+        return () => queries.forEach(([query]) => query.removeEventListener("change", update));
+    }, []);
+
+    return (
+        <div className="flex items-start gap-3.5">
+            {Array.from({ length: columnCount }, (_, column) => (
+                <div key={column} className="flex min-w-0 flex-1 flex-col gap-3.5">
+                    {assets
+                        .filter((_, index) => index % columnCount === column)
+                        .map((asset) => (
+                            <AssetCard
+                                key={asset.id}
+                                asset={asset}
+                                selecting={selecting}
+                                selected={selected.has(asset.id)}
+                                onSelect={() => onSelect(asset.id)}
+                                onOpen={() => onOpen(asset)}
+                                menuItems={menuItems(asset)}
+                                onContextMenu={(event) => onContextMenu(event, asset)}
+                            />
+                        ))}
+                </div>
+            ))}
+        </div>
+    );
+}
+
 function AssetCard({ asset, selecting, selected, onSelect, onOpen, menuItems, onContextMenu }: {
     asset: Asset;
     selecting: boolean;
@@ -512,6 +591,9 @@ function AssetCard({ asset, selecting, selected, onSelect, onOpen, menuItems, on
     const [failedCover, setFailedCover] = useState<string>();
     const cover = assetCoverUrl(asset);
     const activate = selecting ? onSelect : onOpen;
+    const mediaAspect = (asset.kind === "image" || asset.kind === "video") && asset.data.width > 0 && asset.data.height > 0
+        ? `${asset.data.width} / ${asset.data.height}`
+        : undefined;
     const badge = selecting ? <button type="button" className={`asset-select-badge${selected ? " is-selected" : ""}`} aria-label={selected ? "取消选择" : "选择资产"} aria-pressed={selected}
         onClick={(event) => { event.stopPropagation(); onSelect(); }}>{selected && <Check aria-hidden className="size-3.5" />}</button> : null;
     const menu = selecting ? null : <div className="asset-card-more-wrap">
@@ -529,22 +611,22 @@ function AssetCard({ asset, selecting, selected, onSelect, onOpen, menuItems, on
         </DropdownMenu.Root>
     </div>;
     return (
-        <article className={`asset-card relative overflow-hidden${selected ? " is-selected" : ""}`} data-asset-card onContextMenu={onContextMenu}>
+        <article className={`asset-card group relative overflow-hidden${selected ? " is-selected" : ""}`} data-asset-card onContextMenu={onContextMenu}>
             {badge}{menu}
-            <button type="button" aria-label={asset.title} aria-pressed={selecting ? selected : undefined} className="asset-card-cover block cursor-pointer text-left" onClick={activate}>
+            <button type="button" aria-label={asset.title} aria-pressed={selecting ? selected : undefined} className="asset-card-cover block cursor-pointer overflow-hidden bg-muted/35 text-left" style={mediaAspect ? { aspectRatio: mediaAspect } : undefined} onClick={activate}>
                 {asset.kind === "text" ? (
-                    <div className="flex aspect-[4/3] items-start overflow-hidden p-4 text-left text-sm leading-6 text-stone-700 dark:text-stone-300"><span className="line-clamp-6 whitespace-pre-wrap">{asset.data.content}</span></div>
+                    <div className="flex min-h-[140px] items-start overflow-hidden p-4 text-left text-sm leading-6 text-stone-700 dark:text-stone-300"><span className="line-clamp-6 whitespace-pre-wrap">{asset.data.content}</span></div>
                 ) : cover && cover !== failedCover ? (
-                    <img src={cover} alt={asset.title} onError={() => setFailedCover(cover)} className="aspect-[4/3] w-full object-cover" />
+                    <img src={cover} alt={asset.title} loading="lazy" onError={() => setFailedCover(cover)} className={cn("block w-full object-cover transition duration-300 group-hover:scale-[1.02]", mediaAspect ? "h-full" : "h-auto")} />
                 ) : (
                     <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">
                         {asset.kind === "audio" ? "音频文件" : "暂无封面"}
                     </div>
                 )}
             </button>
-            <button type="button" className="block w-full text-left" onClick={activate}>
+            <button type="button" className="block w-full cursor-pointer text-left" onClick={activate}>
                 <div className="flex items-center gap-2 px-3 py-2.5">
-                    <h2 className="line-clamp-1 min-w-0 flex-1 text-sm font-semibold text-stone-950 dark:text-stone-100">{asset.title}</h2>
+                    <h2 className="line-clamp-1 min-w-0 flex-1 text-xs font-medium text-stone-950 dark:text-stone-100">{asset.title}</h2>
                     <span className="asset-tag shrink-0">{assetKindLabels[asset.kind]}</span>
                 </div>
             </button>
@@ -555,7 +637,11 @@ function AssetCard({ asset, selecting, selected, onSelect, onOpen, menuItems, on
 function AssetDetailDialog({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
     const [originalUrl, setOriginalUrl] = useState<string>();
     const [originalError, setOriginalError] = useState(false);
+    const [zoomOpen, setZoomOpen] = useState(false);
+    const dialogContentRef = useRef<HTMLDivElement>(null);
+
     useEffect(() => {
+        setZoomOpen(false);
         if (!asset || asset.kind !== "image") {
             setOriginalUrl(undefined);
             setOriginalError(false);
@@ -581,42 +667,96 @@ function AssetDetailDialog({ asset, onClose, onCopy, onDownload }: { asset: Asse
             if (url) URL.revokeObjectURL(url);
         };
     }, [asset]);
+
     const meta = !asset ? "" : asset.kind === "text"
         ? `${asset.data.content.length} 字`
         : asset.kind === "audio"
             ? `${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}`
             : `${asset.data.width} × ${asset.data.height} · ${formatBytes(asset.data.bytes)} · ${asset.data.mimeType}`;
-    return <Dialog.Root open={Boolean(asset)} onOpenChange={(open) => { if (!open) onClose(); }}>
-        <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-[1000] bg-black/45" />
-            <Dialog.Content aria-describedby={undefined}
-                className="asset-detail workbench-dialog fixed top-1/2 left-1/2 z-[1000] w-[calc(100%-24px)] max-w-[760px] -translate-x-1/2 -translate-y-1/2 rounded-lg bg-(--workbench-elevated-panel) p-5 text-(--workbench-elevated-text) outline-none">
-                <Dialog.Close aria-label="关闭" className="absolute right-3 top-3 grid size-8 place-items-center rounded text-current/50 hover:bg-muted hover:text-current"><X aria-hidden className="size-5" /></Dialog.Close>
-                {asset ? <div className="flex h-[min(520px,68vh)] flex-col gap-3">
-                    <Dialog.Title className="shrink-0 pr-8 text-base font-semibold">{asset.title}</Dialog.Title>
-                    <div className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-stone-200 dark:border-stone-800 ${asset.kind === "text" ? "bg-background" : "bg-stone-950"}`}>
-                        {asset.kind === "image" ? (
-                            originalUrl ? <img src={originalUrl} alt={asset.title} className="mx-auto block max-h-full max-w-full object-contain" />
-                                : originalError ? <div className="grid min-h-48 place-items-center text-sm text-stone-400">暂时无法读取原图</div>
-                                    : <div className="grid min-h-48 place-items-center text-sm text-stone-400">正在读取原图…</div>
-                        ) : asset.kind === "video" ? (
-                            <MediaPlayer key={asset.id} source={{ kind: "video", storageKey: asset.data.storageKey, url: asset.data.url }} className="max-h-full w-full" />
-                        ) : asset.kind === "audio" ? (
-                            <MediaPlayer key={asset.id} source={{ kind: "audio", storageKey: asset.data.storageKey, url: asset.data.url }} className="w-full p-3" />
-                        ) : (
-                            <div className="h-full w-full overflow-y-auto whitespace-pre-wrap p-4 text-sm leading-6">{asset.data.content}</div>
-                        )}
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        <span className="asset-tag">{assetKindLabels[asset.kind]}</span>
-                        <span className="text-xs text-(--asset-secondary)">{meta}</span>
-                        {asset.kind === "text" ? <AssetButton type="button" size="sm" variant="outline" onClick={() => onCopy(asset)}><Copy className="size-4" />复制文本</AssetButton> : null}
-                        {asset.kind !== "text" ? <AssetButton type="button" size="sm" variant="outline" onClick={() => onDownload(asset)}><Download className="size-4" />下载</AssetButton> : null}
-                    </div>
-                </div> : null}
-            </Dialog.Content>
-        </Dialog.Portal>
-    </Dialog.Root>;
+
+    return (
+        <Dialog.Root open={Boolean(asset)} onOpenChange={(open) => { if (!open) onClose(); }}>
+            <Dialog.Portal>
+                <Dialog.Overlay className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[2px]" />
+                <Dialog.Content
+                    ref={dialogContentRef}
+                    aria-describedby={undefined}
+                    onEscapeKeyDown={(event) => { if (zoomOpen) event.preventDefault(); }}
+                    onPointerDownOutside={(event) => { if (zoomOpen) event.preventDefault(); }}
+                    className={cn(
+                        "asset-detail workbench-dialog fixed top-1/2 left-1/2 z-[1000] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-border/60 bg-(--workbench-elevated-panel) p-4 text-(--workbench-elevated-text) shadow-2xl outline-none sm:p-5",
+                        asset?.kind === "image" ? "w-fit min-w-[min(340px,calc(100vw-24px))] max-w-[min(92vw,960px)]" : "w-[calc(100%-24px)] max-w-[720px]",
+                    )}
+                >
+                    <Dialog.Close aria-label="关闭" className="absolute right-3 top-3 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-current/55 transition hover:bg-muted hover:text-current"><X aria-hidden className="size-4" /></Dialog.Close>
+                    {asset ? (
+                        <div className="flex max-h-[calc(90vh-2.5rem)] flex-col gap-3">
+                            <Dialog.Title className="w-0 min-w-full shrink-0 truncate pr-9 text-sm font-semibold">{asset.title}</Dialog.Title>
+                            {asset.kind === "image" ? (
+                                <div className="group/assetstage relative flex min-h-0 items-center justify-center overflow-hidden rounded-xl bg-muted/40">
+                                    {originalUrl ? (
+                                        <>
+                                            <img
+                                                src={originalUrl}
+                                                alt={asset.title}
+                                                title="点击全屏放大预览"
+                                                onClick={() => setZoomOpen(true)}
+                                                className="block max-h-[72vh] max-w-[min(86vw,920px)] cursor-zoom-in rounded-xl object-contain"
+                                            />
+                                            <button
+                                                type="button"
+                                                aria-label="全屏查看原图"
+                                                onClick={() => setZoomOpen(true)}
+                                                className="absolute right-2.5 top-2.5 inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-black/55 px-2.5 text-[11px] font-medium text-white opacity-100 backdrop-blur-md transition hover:bg-black/80 sm:opacity-0 sm:group-hover/assetstage:opacity-100"
+                                            >
+                                                <Maximize2 className="size-3" />
+                                                <span>原图放大</span>
+                                            </button>
+                                        </>
+                                    ) : originalError ? (
+                                        <div className="grid min-h-48 min-w-64 place-items-center px-8 text-xs text-muted-foreground">暂时无法读取原图</div>
+                                    ) : (
+                                        <div className="grid min-h-48 min-w-64 place-items-center px-8 text-xs text-muted-foreground">正在读取原图…</div>
+                                    )}
+                                </div>
+                            ) : asset.kind === "video" ? (
+                                <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-black">
+                                    <MediaPlayer key={asset.id} source={{ kind: "video", storageKey: asset.data.storageKey, url: asset.data.url }} className="max-h-[68vh] w-full" />
+                                </div>
+                            ) : asset.kind === "audio" ? (
+                                <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+                                    <MediaPlayer key={asset.id} source={{ kind: "audio", storageKey: asset.data.storageKey, url: asset.data.url }} className="w-full" />
+                                </div>
+                            ) : (
+                                <div className="max-h-[62vh] w-full overflow-y-auto whitespace-pre-wrap rounded-xl border border-border/60 bg-muted/25 p-4 text-sm leading-6">{asset.data.content}</div>
+                            )}
+                            <div className="flex w-0 min-w-full shrink-0 flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <div className="flex items-center gap-2">
+                                    <span className="asset-tag">{assetKindLabels[asset.kind]}</span>
+                                    <span className="text-xs tabular-nums text-(--asset-secondary)">{meta}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    {asset.kind === "text" ? (
+                                        <AssetButton type="button" size="sm" variant="outline" className="h-8 rounded-full px-3 text-xs" onClick={() => onCopy(asset)}><Copy className="size-3.5" />复制文本</AssetButton>
+                                    ) : (
+                                        <AssetButton type="button" size="sm" variant="outline" className="h-8 rounded-full px-3 text-xs" onClick={() => onDownload(asset)}><Download className="size-3.5" />下载</AssetButton>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    ) : null}
+                    {zoomOpen && originalUrl && asset ? (
+                        <ImagePreview
+                            src={originalUrl}
+                            alt={asset.title}
+                            container={dialogContentRef.current ?? undefined}
+                            onClose={() => setZoomOpen(false)}
+                        />
+                    ) : null}
+                </Dialog.Content>
+            </Dialog.Portal>
+        </Dialog.Root>
+    );
 }
 
 function folderAge(assets: Asset[], folders: AssetFolder[], folder: AssetFolder) {

@@ -82,7 +82,15 @@ function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectG
     onConfirmGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>, overrides: Partial<AiConfig>) => Promise<void>;
     onRejectGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>) => void;
 }) {
-    if (item.role === "user") return <Message from="user" className="max-w-[85%]"><MessageContent className="whitespace-pre-wrap break-words text-[15px] leading-7">{item.text}</MessageContent></Message>;
+    if (item.role === "user") {
+        return (
+            <div className="flex justify-end">
+                <div className="max-w-[82%] rounded-2xl bg-foreground/[0.06] px-4 py-3 text-left text-[14px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
+                    {item.text}
+                </div>
+            </div>
+        );
+    }
     if (item.role === "error") return <p role="status" className="text-sm leading-6 text-muted-foreground">{item.text}</p>;
     if (item.role === "notice") return (
         <div className="rounded-lg border border-dashed px-3 py-2 text-xs leading-5 text-muted-foreground">

@@ -42,7 +42,7 @@ export default function HomePage() {
     const projects = useCanvasStore((state) => state.projects);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const [mode, setMode] = useState<HomeMode>("create");
-    const [type, setType] = useState<CreateMode>("agent");
+    const [type, setType] = useState<CreateMode>("image");
     const [prompt, setPrompt] = useState("");
     const [preparing, setPreparing] = useState(false);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
@@ -107,7 +107,7 @@ export default function HomePage() {
         }
     };
 
-    return <main className="h-full overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)] text-foreground" onScroll={loadMorePrompts}>
+    return <main className="h-full overflow-y-auto bg-gradient-to-b from-background via-background to-muted/40 text-foreground dark:to-muted/20" onScroll={loadMorePrompts}>
         <div className="mx-auto w-full max-w-6xl px-6 pb-16 pt-12 sm:pt-16">
             <header className="text-center">
                 <h1 className="text-balance text-3xl font-semibold tracking-tight sm:text-[38px]">
@@ -137,6 +137,7 @@ export default function HomePage() {
                     onGenerate={() => void startCreate()}
                     onAddFiles={(files) => void addReferenceFiles(files, pageAbort())}
                     onRemoveReference={(id) => setReferences((items) => items.filter((item) => item.id !== id))}
+                    onReorderReferences={setReferences}
                     onPreviewReference={(item, items = references) => {
                         const list = items.length ? items : [item];
                         const index = Math.max(0, list.findIndex((reference) => reference.id === item.id));
