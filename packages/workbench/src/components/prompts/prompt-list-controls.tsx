@@ -3,10 +3,12 @@ import type { Dispatch, SetStateAction } from "react";
 import { Toggle } from "radix-ui";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
-import { ALL_PROMPTS_OPTION } from "@workbench/services/api/prompts";
+import { ALL_PROMPTS_OPTION, type PromptFilterOption } from "@workbench/services/api/prompts";
+
+type FilterOption = string | PromptFilterOption;
 
 type PromptFiltersProps = {
-    categories: string[];
+    categories: FilterOption[];
     tags: string[];
     selectedCategory: string;
     selectedTags: string[];
@@ -15,14 +17,20 @@ type PromptFiltersProps = {
     className?: string;
 };
 
-export function FilterGroup({ label, options, selected, onChange }: { label: string; options: string[]; selected: string[]; onChange: (value: string) => void }) {
+function normalizeOption(option: FilterOption): PromptFilterOption {
+    if (typeof option === "string") return { value: option, label: option === ALL_PROMPTS_OPTION ? "全部" : option };
+    return option;
+}
+
+export function FilterGroup({ label, options, selected, onChange }: { label: string; options: FilterOption[]; selected: string[]; onChange: (value: string) => void }) {
     return <div role="group" aria-label={label}>
         <div className="mb-2 text-xs font-semibold uppercase tracking-widest text-stone-400 dark:text-stone-500">{label}</div>
         <div className="flex flex-wrap gap-1.5">
-            {options.map((option) => {
-                const pressed = selected.includes(option);
-                return <Toggle.Root key={option} pressed={pressed} onPressedChange={() => onChange(option)} className={cn("prompt-filter-tag", pressed && "is-active")}>
-                    {option === ALL_PROMPTS_OPTION ? "全部" : option}
+            {options.map((raw) => {
+                const option = normalizeOption(raw);
+                const pressed = selected.includes(option.value);
+                return <Toggle.Root key={option.value} pressed={pressed} onPressedChange={() => onChange(option.value)} className={cn("prompt-filter-tag", pressed && "is-active")}>
+                    {option.label}
                 </Toggle.Root>;
             })}
         </div>
@@ -57,4 +65,3 @@ export function PromptLoading({ className, small = false }: { className: string;
         </svg>
     </div>;
 }
-

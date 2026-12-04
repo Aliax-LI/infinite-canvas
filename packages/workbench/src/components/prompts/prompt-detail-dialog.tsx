@@ -1,9 +1,12 @@
-import { Copy, FileText, FolderPlus, X } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { Check, Copy, FileText, FolderPlus, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "radix-ui";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
+import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 
-import { formatPromptDate, type Prompt } from "@workbench/services/api/prompts";
+import { ImagePreview } from "@workbench/components/ui/image-preview-group";
+import { network } from "@workbench/services/network/runtime";
+import { formatPromptDate, isRestrictedPromptTag, type Prompt } from "@workbench/services/api/prompts";
 
 type PromptDetailDialogProps = {
     prompt: Prompt | null;
@@ -15,6 +18,11 @@ type PromptDetailDialogProps = {
 
 export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAsset, container: parent }: PromptDetailDialogProps) {
     const [closing, setClosing] = useState<{ prompt: Prompt; container?: HTMLElement | null } | null>(null);
+    const [activeImage, setActiveImage] = useState("");
+    const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
+    const [copied, setCopied] = useState(false);
+    const [zoomOpen, setZoomOpen] = useState(false);
+    const dialogContentRef = useRef<HTMLDivElement>(null);
     const prompt = selected ?? closing?.prompt;
     const container = selected ? parent : closing?.container;
     const trigger = useRef<HTMLElement | null>(null);
@@ -22,7 +30,30 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
     const restoreScroll = useCallback((element: HTMLDivElement | null) => {
         if (element) element.scrollTop = scrollTop.current;
     }, []);
+
+    useEffect(() => {
+        setActiveImage(selected?.coverUrl || selected?.referenceImageUrls[0] || "");
+        setFailedImages(new Set());
+        setCopied(false);
+        setZoomOpen(false);
+        scrollTop.current = 0;
+    }, [selected]);
+
+    const images = prompt
+        ? Array.from(new Set([prompt.coverUrl, ...prompt.referenceImageUrls].filter((url) => Boolean(url) && !failedImages.has(url))))
+        : [];
+    const currentImage = (activeImage && !failedImages.has(activeImage) ? activeImage : images[0]) || "";
+    const resolvedCurrentImage = currentImage ? network.url(currentImage) : "";
+    const visibleTags = prompt ? prompt.tags.filter((tag) => !isRestrictedPromptTag(tag)) : [];
     const layer = { zIndex: container ? 1200 : 1000 };
+
+    const handleCopy = () => {
+        if (!prompt) return;
+        onCopy(prompt.prompt);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+    };
+
     return (
         <Dialog.Root open={Boolean(selected)} onOpenChange={(open) => {
             if (open || !selected) return;
@@ -30,13 +61,22 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
             onClose();
         }}>
             {prompt && <Dialog.Portal container={container}>
-                <Dialog.Overlay className="fixed inset-0 bg-black/45 duration-300 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0" style={layer} />
-                <Dialog.Content aria-describedby={undefined} style={layer}
-                    className="workbench-dialog prompt-detail fixed top-1/2 left-1/2 w-[calc(100%_-_16px)] max-w-[720px] -translate-x-1/2 -translate-y-1/2 rounded-[8px] bg-(--workbench-elevated-panel) px-6 py-5 text-(--workbench-elevated-text) outline-none duration-300 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95"
+                <Dialog.Overlay className="fixed inset-0 bg-black/50 backdrop-blur-[2px] duration-300 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0" style={layer} />
+                <Dialog.Content ref={dialogContentRef} aria-describedby={undefined} style={layer}
+                    className={cn(
+                        "workbench-dialog prompt-detail fixed top-1/2 left-1/2 w-[calc(100%_-_24px)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl bg-(--workbench-elevated-panel) text-(--workbench-elevated-text) shadow-2xl outline-none duration-300 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95",
+                        currentImage ? "max-w-[960px] md:w-fit md:max-w-[min(94vw,1120px)]" : "max-w-[640px]",
+                    )}
                     onOpenAutoFocus={() => {
                         trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
                     }}
-                    onEscapeKeyDown={(event) => event.stopPropagation()}
+                    onEscapeKeyDown={(event) => {
+                        if (zoomOpen) event.preventDefault();
+                        else event.stopPropagation();
+                    }}
+                    onPointerDownOutside={(event) => {
+                        if (zoomOpen) event.preventDefault();
+                    }}
                     onCloseAutoFocus={(event) => {
                         event.preventDefault();
                         setClosing(null);
@@ -44,40 +84,81 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                             trigger.current.focus({ preventScroll: true });
                         }
                     }}>
-                    <Dialog.Close aria-label="关闭" className="absolute right-3 top-3 grid size-8 cursor-pointer place-items-center rounded text-current/50 transition hover:bg-muted hover:text-current">
-                        <X aria-hidden className="size-5" />
+                    <Dialog.Close aria-label="关闭" className="absolute right-3 top-3 z-10 grid size-8 cursor-pointer place-items-center rounded-md text-current/55 transition hover:bg-muted hover:text-current">
+                        <X aria-hidden className="size-4" />
                     </Dialog.Close>
-                    <Dialog.Title className="mb-2 pr-8 text-base font-semibold leading-6">{prompt.title}</Dialog.Title>
-                    <div className="flex h-[calc(85vh_-_55px)] min-h-0 flex-col overflow-hidden">
-                        <div className="shrink-0 space-y-3 pb-4">
-                            {prompt.coverUrl
-                                ? <img src={prompt.coverUrl} alt={prompt.title} className="h-48 w-full rounded-lg object-cover sm:h-56" />
-                                : <div className="grid h-48 w-full place-items-center rounded-lg bg-stone-100 text-stone-400 dark:bg-stone-900 dark:text-stone-600 sm:h-56"><FileText className="size-9" /></div>}
-                            {prompt.referenceImageUrls.length > 1 && <div className="grid grid-cols-6 gap-2">
-                                {prompt.referenceImageUrls.filter((url) => url !== prompt.coverUrl).slice(0, 6).map((url) => (
-                                    <img key={url} src={url} alt="" className="aspect-square w-full rounded-md object-cover" loading="lazy" />
-                                ))}
-                            </div>}
-                        </div>
-                        <div ref={restoreScroll} onScroll={(event) => { scrollTop.current = event.currentTarget.scrollTop; }} role="region" aria-label="提示词内容" tabIndex={0}
-                            className="min-h-0 min-w-0 flex-1 overflow-y-auto border-y border-stone-200 py-4 pr-2 dark:border-stone-800">
-                            <div className="flex flex-wrap gap-1.5">
-                                {prompt.tags.map((tag) => <span key={tag} className="prompt-detail-tag">{tag}</span>)}
+                    <div className={cn("flex max-h-[88vh] min-h-0 flex-col", currentImage && "md:h-[min(84vh,740px)] md:max-h-none md:flex-row")}>
+                        {currentImage ? (
+                            <div className="flex min-h-0 flex-col items-center justify-center bg-stone-100/80 p-4 md:h-full md:min-w-[min(320px,48vw)] dark:bg-stone-950/60">
+                                <div className="flex min-h-0 flex-1 items-center justify-center">
+                                    <img
+                                        src={resolvedCurrentImage}
+                                        alt={prompt.title}
+                                        title="点击全屏放大预览"
+                                        onClick={() => setZoomOpen(true)}
+                                        onError={() => setFailedImages((prev) => new Set(prev).add(currentImage))}
+                                        className={cn(
+                                            "block h-auto w-auto max-w-full cursor-zoom-in rounded-lg object-contain md:max-w-[calc(min(94vw,1120px)-360px-2rem)]",
+                                            images.length > 1
+                                                ? "max-h-[38vh] md:max-h-[calc(min(84vh,740px)-6rem)]"
+                                                : "max-h-[44vh] md:max-h-[calc(min(84vh,740px)-2rem)]",
+                                        )}
+                                    />
+                                </div>
+                                {images.length > 1 && (
+                                    <div className="mt-3 flex shrink-0 justify-center gap-2 overflow-x-auto pb-0.5">
+                                        {images.slice(0, 6).map((url) => (
+                                            <button key={url} type="button" onClick={() => setActiveImage(url)}
+                                                className={cn("size-12 shrink-0 cursor-pointer overflow-hidden rounded-md border-2 transition", currentImage === url ? "border-primary" : "border-transparent opacity-70 hover:opacity-100")}>
+                                                <img src={network.url(url)} alt="" className="size-full object-cover" loading="lazy" onError={() => setFailedImages((prev) => new Set(prev).add(url))} />
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
-                            {prompt.description && <p className="mt-4 text-sm leading-6 text-stone-500 dark:text-stone-400">{prompt.description}</p>}
-                            {prompt.preview && <pre className="mt-4 whitespace-pre-wrap rounded-lg bg-stone-100 p-3 text-xs leading-5 text-stone-600 dark:bg-stone-900 dark:text-stone-300">{prompt.preview}</pre>}
-                            <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-stone-800 dark:text-stone-300">{prompt.prompt}</p>
-                            {(prompt.createdAt || prompt.updatedAt) && <div className="mt-4 text-xs text-stone-500 dark:text-stone-400">
-                                {prompt.createdAt && `创建：${formatPromptDate(prompt.createdAt)}`}
-                                {prompt.createdAt && prompt.updatedAt && " · "}
-                                {prompt.updatedAt && `更新：${formatPromptDate(prompt.updatedAt)}`}
-                            </div>}
-                        </div>
-                        <div className="flex shrink-0 flex-wrap gap-2 pt-4">
-                            <Button size="sm" type="button" onClick={() => onCopy(prompt.prompt)}><Copy className="size-4" />复制提示词</Button>
-                            {onSaveAsset && <Button type="button" size="sm" variant="outline" onClick={() => onSaveAsset(prompt)}><FolderPlus className="size-4" />加入我的资产</Button>}
+                        ) : null}
+                        <div className={cn("flex min-h-0 flex-1 flex-col p-5 md:p-6", currentImage && "md:h-full md:w-[360px] md:flex-none")}>
+                            <div className="shrink-0 pr-7">
+                                <Dialog.Title className="text-base font-semibold leading-6">{prompt.title}</Dialog.Title>
+                                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                                    {prompt.author ? <span>{prompt.author}</span> : null}
+                                    {prompt.category ? <span>{prompt.category}</span> : null}
+                                    {prompt.updatedAt || prompt.createdAt ? (
+                                        <span>{formatPromptDate(prompt.updatedAt || prompt.createdAt)}</span>
+                                    ) : null}
+                                </div>
+                            </div>
+                            <div ref={restoreScroll} onScroll={(event) => { scrollTop.current = event.currentTarget.scrollTop; }} role="region" aria-label="提示词内容" tabIndex={0}
+                                className="thin-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto border-y border-border/70 py-4 pr-1">
+                                {visibleTags.length > 0 && (
+                                    <div className="mb-3 flex flex-wrap gap-1.5">
+                                        {visibleTags.map((tag) => <span key={tag} className="prompt-detail-tag">{tag}</span>)}
+                                    </div>
+                                )}
+                                {prompt.description && <p className="mb-3 text-sm leading-6 text-muted-foreground">{prompt.description}</p>}
+                                {prompt.preview && <pre className="mb-3 whitespace-pre-wrap rounded-lg bg-muted/70 p-3 text-xs leading-5 text-muted-foreground">{prompt.preview}</pre>}
+                                <div className="rounded-lg bg-muted/45 p-3.5">
+                                    {!currentImage && <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><FileText className="size-3.5" />提示词</div>}
+                                    <p className="whitespace-pre-wrap text-sm leading-7 text-foreground/90">{prompt.prompt}</p>
+                                </div>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap gap-2 pt-4">
+                                <Button size="sm" type="button" onClick={handleCopy}>
+                                    {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                                    {copied ? "已复制" : "复制提示词"}
+                                </Button>
+                                {onSaveAsset && <Button type="button" size="sm" variant="outline" onClick={() => onSaveAsset(prompt)}><FolderPlus className="size-4" />加入我的资产</Button>}
+                            </div>
                         </div>
                     </div>
+                    {zoomOpen && resolvedCurrentImage ? (
+                        <ImagePreview
+                            src={resolvedCurrentImage}
+                            alt={prompt.title}
+                            container={dialogContentRef.current ?? container ?? undefined}
+                            onClose={() => setZoomOpen(false)}
+                        />
+                    ) : null}
                 </Dialog.Content>
             </Dialog.Portal>}
         </Dialog.Root>
