@@ -90,9 +90,13 @@ function traceValue(value: unknown): unknown {
 }
 
 function traceUrl(url: string) {
-    const parsed = new URL(url);
-    for (const name of [...parsed.searchParams.keys()]) if (secretName.test(name)) parsed.searchParams.set(name, "***");
-    return parsed.toString();
+    try {
+        const parsed = new URL(url, typeof location !== "undefined" ? location.origin : "http://localhost");
+        for (const name of [...parsed.searchParams.keys()]) if (secretName.test(name)) parsed.searchParams.set(name, "***");
+        return parsed.toString();
+    } catch {
+        return url;
+    }
 }
 
 function traceHeaders(headers: unknown) {

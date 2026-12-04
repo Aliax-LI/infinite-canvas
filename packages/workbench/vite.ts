@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -58,6 +59,87 @@ function localPluginsManifest(): Plugin {
     };
 }
 
+const PROXY_HOP_HEADERS = new Set([
+    "host",
+    "origin",
+    "referer",
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "upgrade",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "content-length",
+    "accept-encoding",
+]);
+
+const PROXY_STRIP_RESPONSE_HEADERS = new Set([
+    "cross-origin-resource-policy",
+    "cross-origin-embedder-policy",
+    "cross-origin-opener-policy",
+    "content-security-policy",
+    "x-frame-options",
+    "content-encoding",
+    "set-cookie",
+]);
+function sameOriginProxy(): Plugin {
+    return {
+        name: "same-origin-proxy",
+        configureServer(server) {
+            const prefix = `${server.config.base}__proxy/`;
+            server.middlewares.use(prefix, async (req, res) => {
+                const rawPath = (req.url || "").replace(/^\/+/, "");
+                const match = rawPath.match(/^(https?)\/([^/?#]+)(.*)$/i);
+                if (!match) {
+                    res.statusCode = 400;
+                    res.end("Invalid proxy target");
+                    return;
+                }
+                const targetUrl = `${match[1].toLowerCase()}://${match[2]}${match[3] || "/"}`;
+                const headers = new Headers();
+                for (const [key, value] of Object.entries(req.headers)) {
+                    const lower = key.toLowerCase();
+                    if (!value || PROXY_HOP_HEADERS.has(lower) || lower.startsWith("sec-fetch-")) continue;
+                    headers.set(key, Array.isArray(value) ? value.join(", ") : value);
+                }
+                const method = (req.method || "GET").toUpperCase();
+                const hasBody = method !== "GET" && method !== "HEAD";
+                try {
+                    const chunks: Buffer[] = [];
+                    if (hasBody) {
+                        for await (const chunk of req) chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+                    }
+                    const upstream = await fetch(targetUrl, {
+                        method,
+                        headers,
+                        body: hasBody ? Buffer.concat(chunks) : undefined,
+                        redirect: "follow",
+                    });
+                    res.statusCode = upstream.status;
+                    upstream.headers.forEach((value, key) => {
+                        const lower = key.toLowerCase();
+                        if (PROXY_HOP_HEADERS.has(lower) || PROXY_STRIP_RESPONSE_HEADERS.has(lower)) return;
+                        res.setHeader(key, value);
+                    });
+                    if (!upstream.body) {
+                        res.end();
+                        return;
+                    }
+                    Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream).pipe(res);
+                } catch (error) {
+                    if (!res.headersSent) {
+                        res.statusCode = 502;
+                        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+                    }
+                    res.end(error instanceof Error ? error.message : "Proxy request failed");
+                }
+            });
+        },
+    };
+}
+
 export function workbenchViteConfig(rootUrl: URL) {
     const root = fileURLToPath(rootUrl);
     return defineConfig({
@@ -67,7 +149,7 @@ export function workbenchViteConfig(rootUrl: URL) {
         base: process.env.VITE_BASE || "/",
         // 按实际请求转换，避免停止服务时等待已被取消的后台预转换。
         server: { preTransformRequests: false },
-        plugins: [react(), localPluginsManifest()],
+        plugins: [react(), localPluginsManifest(), sameOriginProxy()],
         resolve: {
             dedupe: ["react", "react-dom"],
             alias: {

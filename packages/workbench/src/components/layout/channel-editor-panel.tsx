@@ -150,7 +150,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                             {formatControl}
                             {fetchControl}
                         </div>
-                        {sponsors}
+                        {sponsors ?? <p className="m-0 text-xs text-(--channel-secondary)">填写上方服务地址和 API Key 后，点击「拉取模型列表」即可开始使用。</p>}
                     </div>
                 ) : group ? (
                     <div className="channel-models settings-network generation-workspace-controls flex min-h-0 flex-1 flex-col gap-4 max-lg:flex-none">

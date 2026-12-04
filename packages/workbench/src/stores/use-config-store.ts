@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
-import { defaultCallScriptId } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, detectChannelModel } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { listCallScripts } from "./use-call-script-store";
@@ -289,6 +289,78 @@ export async function loadChannelConfig() {
     void importChannelFromUrl();
 }
 
+function isUnconfiguredDefaultChannel(channel: ModelChannel) {
+    return channel.id === "default" && !channel.baseUrl.trim() && channel.groups.every((group) => !group.apiKey.trim() && !group.hasApiKey && group.models.length === 0);
+}
+
+function normalizeChannelBaseUrl(value: string) {
+    return value.trim().replace(/\/+$/, "");
+}
+
+export function findImportedChannelApiKey(baseUrl: string) {
+    const normalized = normalizeChannelBaseUrl(baseUrl);
+    if (!normalized) return undefined;
+    const channel = useConfigStore.getState().config.channels.find((item) => normalizeChannelBaseUrl(item.baseUrl) === normalized);
+    return channel?.groups.find((group) => group.apiKey.trim())?.apiKey.trim();
+}
+
+export async function importSub2ApiChannel(input: {
+    baseUrl: string;
+    apiKey: string;
+    modelNames?: string[];
+    defaults?: Partial<Record<ModelCapability, string>>;
+}) {
+    const baseUrl = normalizeChannelBaseUrl(input.baseUrl);
+    const apiKey = input.apiKey.trim();
+    if (!baseUrl) return { status: "missing-base-url" as const };
+    let host: string[];
+    try {
+        host = new URL(baseUrl).hostname.split(".");
+    } catch {
+        return { status: "invalid-base-url" as const };
+    }
+    const current = useConfigStore.getState().config.channels;
+    const existing = current.find((item) => normalizeChannelBaseUrl(item.baseUrl) === baseUrl);
+    const channel = existing ?? createModelChannel({ name: host.at(-2) ?? host[0] ?? "Sub2API", baseUrl });
+    const existingGroup = channel.groups.find((item) => item.apiKey.trim() === apiKey) ?? (channel.groups.length === 1 && !channel.groups[0].apiKey.trim() ? channel.groups[0] : undefined);
+    const baseGroup = existingGroup ?? createModelGroup({ name: channel.groups.length ? `分组 ${channel.groups.length + 1}` : "默认分组", apiKey, hasApiKey: Boolean(apiKey) });
+    const incomingModels: ChannelModel[] = [...baseGroup.models];
+    const ensureModel = (name: string, capability?: ModelCapability) => {
+        const trimmed = name.trim();
+        if (!trimmed || incomingModels.some((item) => item.name === trimmed)) return;
+        const detected = detectChannelModel(trimmed);
+        incomingModels.push(capability ? { ...detected, capability, scriptId: defaultCallScriptId(trimmed, capability) } : detected);
+    };
+    (input.modelNames ?? []).forEach((name) => ensureModel(name));
+    const defaults = input.defaults ?? {};
+    for (const capability of ["image", "text", "video", "audio"] as const) {
+        const modelName = defaults[capability]?.trim();
+        if (modelName) ensureModel(modelName, capability);
+    }
+    const nextGroup = createModelGroup({ ...baseGroup, apiKey, hasApiKey: Boolean(apiKey), models: incomingModels });
+    const nextGroups = existingGroup ? channel.groups.map((item) => (item.id === existingGroup.id ? nextGroup : item)) : [...channel.groups, nextGroup];
+    const nextChannel = { ...channel, groups: nextGroups };
+    const withoutPlaceholder = apiKey ? current.filter((item) => item === existing || !isUnconfiguredDefaultChannel(item)) : current;
+    const nextChannels = existing ? withoutPlaceholder.map((item) => (item === existing ? nextChannel : item)) : [...withoutPlaceholder, nextChannel];
+    await updateChannels(nextChannels);
+
+    const modelUpdates: Partial<Pick<AiConfig, "imageModel" | "textModel" | "videoModel" | "audioModel">> = {};
+    if (defaults.image?.trim()) modelUpdates.imageModel = encodeGroupModel(nextGroup.id, defaults.image.trim());
+    if (defaults.text?.trim()) modelUpdates.textModel = encodeGroupModel(nextGroup.id, defaults.text.trim());
+    if (defaults.video?.trim()) modelUpdates.videoModel = encodeGroupModel(nextGroup.id, defaults.video.trim());
+    if (defaults.audio?.trim()) modelUpdates.audioModel = encodeGroupModel(nextGroup.id, defaults.audio.trim());
+    if (Object.keys(modelUpdates).length) {
+        useConfigStore.setState((state) => ({ config: { ...state.config, ...modelUpdates } }));
+    }
+    const shouldOpenConfig = nextGroup.models.length === 0;
+    useConfigStore.setState({
+        isConfigOpen: shouldOpenConfig,
+        configSelection: { tab: "builtin:channels", channelId: nextChannel.id, groupId: nextGroup.id },
+        autoFetchGroupId: null,
+    });
+    return { status: existing ? ("updated" as const) : ("created" as const), channelName: nextChannel.name, channelId: nextChannel.id, groupId: nextGroup.id, ready: !shouldOpenConfig };
+}
+
 /** 地址栏带 baseUrl 与 apiKey 时补齐渠道与分组，读取后立即从地址栏移除；模型由渠道设置面板自动拉取。 */
 async function importChannelFromUrl() {
     const params = new URLSearchParams(location.search);
@@ -315,7 +387,8 @@ async function importChannelFromUrl() {
     const channel = existing ?? createModelChannel({ name: host.at(-2) ?? host[0], baseUrl });
     const group = createModelGroup({ name: `分组 ${channel.groups.length + 1}`, apiKey: apiKey ?? "", hasApiKey: Boolean(apiKey) });
     const next = { ...channel, groups: [...channel.groups, group] };
-    void updateChannels(existing ? current.map((item) => item === existing ? next : item) : [...current, next]);
+    const baseChannels = apiKey ? current.filter((item) => item === existing || !isUnconfiguredDefaultChannel(item)) : current;
+    void updateChannels(existing ? baseChannels.map((item) => item === existing ? next : item) : [...baseChannels, next]);
     useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id }, autoFetchGroupId: apiKey ? group.id : null });
 }
 
