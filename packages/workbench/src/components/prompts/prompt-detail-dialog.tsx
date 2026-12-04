@@ -64,8 +64,8 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                 <Dialog.Overlay className="fixed inset-0 bg-black/50 backdrop-blur-[2px] duration-300 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0" style={layer} />
                 <Dialog.Content ref={dialogContentRef} aria-describedby={undefined} style={layer}
                     className={cn(
-                        "workbench-dialog prompt-detail fixed top-1/2 left-1/2 w-[calc(100%_-_24px)] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl bg-(--workbench-elevated-panel) text-(--workbench-elevated-text) shadow-2xl outline-none duration-300 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95",
-                        currentImage ? "max-w-[960px] md:w-fit md:max-w-[min(94vw,1120px)]" : "max-w-[640px]",
+                        "workbench-dialog prompt-detail fixed inset-0 m-auto h-fit w-[calc(100%_-_24px)] overflow-hidden rounded-xl bg-(--workbench-elevated-panel) text-(--workbench-elevated-text) shadow-2xl outline-none duration-200 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0",
+                        currentImage ? "max-w-[960px] md:w-fit md:max-w-[min(95vw,1240px)]" : "max-w-[640px]",
                     )}
                     onOpenAutoFocus={() => {
                         trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -87,7 +87,7 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                     <Dialog.Close aria-label="关闭" className="absolute right-3 top-3 z-10 grid size-8 cursor-pointer place-items-center rounded-md text-current/55 transition hover:bg-muted hover:text-current">
                         <X aria-hidden className="size-4" />
                     </Dialog.Close>
-                    <div className={cn("flex max-h-[88vh] min-h-0 flex-col", currentImage && "md:h-[min(84vh,740px)] md:max-h-none md:flex-row")}>
+                    <div className={cn("flex max-h-[90vh] min-h-0 flex-col", currentImage && "md:h-[min(88vh,860px)] md:max-h-none md:flex-row")}>
                         {currentImage ? (
                             <div className="flex min-h-0 flex-col items-center justify-center bg-stone-100/80 p-4 md:h-full md:min-w-[min(320px,48vw)] dark:bg-stone-950/60">
                                 <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -98,10 +98,10 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                                         onClick={() => setZoomOpen(true)}
                                         onError={() => setFailedImages((prev) => new Set(prev).add(currentImage))}
                                         className={cn(
-                                            "block h-auto w-auto max-w-full cursor-zoom-in rounded-lg object-contain md:max-w-[calc(min(94vw,1120px)-360px-2rem)]",
+                                            "block h-auto w-auto max-w-full cursor-zoom-in rounded-lg object-contain md:max-w-[calc(min(95vw,1240px)-360px-2rem)]",
                                             images.length > 1
-                                                ? "max-h-[38vh] md:max-h-[calc(min(84vh,740px)-6rem)]"
-                                                : "max-h-[44vh] md:max-h-[calc(min(84vh,740px)-2rem)]",
+                                                ? "max-h-[40vh] md:max-h-[calc(min(88vh,860px)-6rem)]"
+                                                : "max-h-[46vh] md:max-h-[calc(min(88vh,860px)-2rem)]",
                                         )}
                                     />
                                 </div>

@@ -684,13 +684,13 @@ function AssetDetailDialog({ asset, onClose, onCopy, onDownload }: { asset: Asse
                     onEscapeKeyDown={(event) => { if (zoomOpen) event.preventDefault(); }}
                     onPointerDownOutside={(event) => { if (zoomOpen) event.preventDefault(); }}
                     className={cn(
-                        "asset-detail workbench-dialog fixed top-1/2 left-1/2 z-[1000] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-border/60 bg-(--workbench-elevated-panel) p-4 text-(--workbench-elevated-text) shadow-2xl outline-none sm:p-5",
-                        asset?.kind === "image" ? "w-fit min-w-[min(340px,calc(100vw-24px))] max-w-[min(92vw,960px)]" : "w-[calc(100%-24px)] max-w-[720px]",
+                        "asset-detail workbench-dialog fixed inset-0 z-[1000] m-auto h-fit max-h-[94vh] overflow-hidden rounded-2xl border border-border/60 bg-(--workbench-elevated-panel) p-4 text-(--workbench-elevated-text) shadow-2xl outline-none sm:p-5",
+                        asset?.kind === "image" ? "w-fit min-w-[min(340px,calc(100vw-24px))] max-w-[min(94vw,1160px)]" : "w-[calc(100%-24px)] max-w-[720px]",
                     )}
                 >
                     <Dialog.Close aria-label="关闭" className="absolute right-3 top-3 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-current/55 transition hover:bg-muted hover:text-current"><X aria-hidden className="size-4" /></Dialog.Close>
                     {asset ? (
-                        <div className="flex max-h-[calc(90vh-2.5rem)] flex-col gap-3">
+                        <div className="flex max-h-[calc(94vh-2.5rem)] flex-col gap-3">
                             <Dialog.Title className="w-0 min-w-full shrink-0 truncate pr-9 text-sm font-semibold">{asset.title}</Dialog.Title>
                             {asset.kind === "image" ? (
                                 <div className="group/assetstage relative flex min-h-0 items-center justify-center overflow-hidden rounded-xl bg-muted/40">
@@ -701,7 +701,7 @@ function AssetDetailDialog({ asset, onClose, onCopy, onDownload }: { asset: Asse
                                                 alt={asset.title}
                                                 title="点击全屏放大预览"
                                                 onClick={() => setZoomOpen(true)}
-                                                className="block max-h-[72vh] max-w-[min(86vw,920px)] cursor-zoom-in rounded-xl object-contain"
+                                                className="block max-h-[80vh] max-w-[min(90vw,1100px)] cursor-zoom-in rounded-xl object-contain"
                                             />
                                             <button
                                                 type="button"

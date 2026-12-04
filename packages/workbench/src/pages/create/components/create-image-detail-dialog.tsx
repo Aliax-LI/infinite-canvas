@@ -94,12 +94,12 @@ export function CreateImageDetailDialog({
                     onPointerDownOutside={(event) => {
                         if (zoomSrc) event.preventDefault();
                     }}
-                    className="fixed top-1/2 left-1/2 z-[1050] flex max-h-[92vh] w-[calc(100vw-20px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border/70 bg-background text-foreground shadow-2xl outline-none lg:h-[min(86vh,780px)] lg:max-h-none lg:w-fit lg:max-w-[min(94vw,1220px)] lg:flex-row"
+                    className="fixed inset-0 z-[1050] m-auto flex h-fit max-h-[92vh] w-[calc(100vw-20px)] flex-col overflow-hidden rounded-2xl border border-border/70 bg-background text-foreground shadow-2xl outline-none lg:h-[min(90vh,920px)] lg:max-h-none lg:w-fit lg:max-w-[min(95vw,1360px)] lg:flex-row"
                 >
                     <Dialog.Title className="sr-only">生成图片详情</Dialog.Title>
 
                     {/* 左侧大图舞台（按真实宽高比完整展示，点击进入全屏滚轮缩放预览） */}
-                    <div className="group/stage relative flex min-h-0 flex-1 items-center justify-center bg-muted/45 p-4 sm:p-6 lg:h-full lg:min-w-[min(400px,54vw)] lg:flex-none dark:bg-black/35">
+                    <div className="group/stage relative flex min-h-0 flex-1 items-center justify-center bg-muted/45 p-4 sm:p-5 lg:h-full lg:min-w-[min(400px,54vw)] lg:flex-none dark:bg-black/35">
                         <FullResPreviewImage
                             storageKey={image.storageKey}
                             dataUrl={image.dataUrl}
@@ -345,7 +345,7 @@ function FullResPreviewImage({
                 alt={alt}
                 title="点击全屏放大查看原图"
                 onClick={() => onOpenZoom(displaySrc)}
-                className="block h-auto w-auto max-h-[46vh] max-w-full cursor-zoom-in rounded-xl object-contain shadow-lg lg:max-h-[calc(min(86vh,780px)-3rem)] lg:max-w-[calc(min(94vw,1220px)-350px-3rem)]"
+                className="block h-auto w-auto max-h-[48vh] max-w-full cursor-zoom-in rounded-xl object-contain shadow-lg lg:max-h-[calc(min(90vh,920px)-2.5rem)] lg:max-w-[calc(min(95vw,1360px)-350px-2.5rem)]"
             />
             <button
                 type="button"
