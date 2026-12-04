@@ -132,6 +132,7 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
             res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
             res.flushHeaders();
             const parser = createParser({ onEvent: (event) => {
+                if (!event.data) return;
                 if (event.data === "[DONE]") { res.write("data: [DONE]\n\n"); return; }
                 const data = JSON.parse(event.data);
                 res.write(`${event.event ? `event: ${event.event}\n` : ""}data: ${JSON.stringify(data)}\n\n`);

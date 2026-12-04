@@ -1,8 +1,11 @@
 import { network } from "@workbench/services/network/runtime";
-import { ToolLoopAgent, wrapLanguageModel, type ModelMessage } from "ai";
+import { APICallError, ToolLoopAgent, wrapLanguageModel, type ModelMessage } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { getModelErrorMessage } from "@infinite-canvas/model-runtime/execute";
+import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
+import { StorageError } from "@infinite-canvas/shared/storage-data";
 
 import { models } from "./models/runtime";
 import { modelCallMiddleware } from "./models/observe-text";
@@ -73,12 +76,47 @@ function forwardReasoning(response: Response, onDelta: (text: string) => void) {
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
+const textAgentErrorMessages: Record<string, string> = {
+    TEXT_TOOLS_UNSUPPORTED: "当前调用方式不支持工具调用，请在渠道设置中选择支持工具调用的文本模型或调用方式。",
+    TEXT_CONFIG_MISSING: "请先在渠道设置中选择可用的文本模型。",
+    TEXT_PROXY_FAILED: "使用本地代理的请求未能完成，请确认代理已启动，并在设置的「本地代理」中测试连接。",
+    TEXT_NETWORK_FAILED: "无法连接所选渠道，请检查网络与渠道地址；如果服务不允许网页直接访问，可在设置中配置本地代理后重试。",
+    TEXT_REASONING_UNSUPPORTED: "当前模型的调用方式不支持所选思考强度，请选择自动或其他档位。",
+    CHAT_REFERENCE_MISSING: "参考图暂时无法读取，请重新添加图片后发送。",
+    CHAT_COMPACTION_FAILED: "上下文压缩没有完成，本次运行已停止。可稍后重试，或新建对话继续。",
+    CHAT_CONTEXT_TOO_RECENT: "最近两轮内容需要保留，目前没有更早的内容可以压缩，请新建对话后继续。",
+    TEXT_INCOMPLETE: modelErrorMessages.SCRIPT_TEXT_INCOMPLETE,
+};
+
+function parseErrorPayload(body: string | undefined): unknown {
+    if (!body) return undefined;
+    try { return JSON.parse(body); } catch { return body; }
+}
+
+/** 统一提取 Agent 与对话调用失败的用户可读说明。 */
+export function formatTextAgentError(error: unknown, fallback: string): string {
+    if (error instanceof ModelExecutionError || error instanceof StorageError) return error.message;
+    if (APICallError.isInstance(error)) {
+        const detail = getModelErrorMessage(error.data ?? parseErrorPayload(error.responseBody));
+        if (detail) return detail;
+        if (error.statusCode === 401 || error.statusCode === 403) return modelErrorMessages.MODEL_AUTH;
+        if (error.statusCode === 429) return modelErrorMessages.MODEL_LIMITED;
+        if (error.statusCode === 404) return modelErrorMessages.MODEL_NOT_FOUND;
+        if (error.statusCode === 502) return modelErrorMessages.MODEL_BAD_GATEWAY;
+        if (error.statusCode === 503) return modelErrorMessages.MODEL_BUSY;
+        return fallback;
+    }
+    if (error instanceof Error && Object.hasOwn(textAgentErrorMessages, error.message)) return textAgentErrorMessages[error.message];
+    return fallback;
+}
+
 /**
  * 使用成熟 SDK 处理流式文本、工具参数和各协议的推理上下文。
  */
 export async function runTextAgent(protocol: TextAgentProtocol, args: RunPluginArgs, settings: TextAgentSettings = {}): Promise<TextAgentResult> {
     const { config, signal } = args;
-    const address = new URL(config.baseUrl);
+    let address: URL;
+    try { address = new URL(config.baseUrl); } catch { throw new ModelExecutionError("MODEL_CONFIG_MISSING"); }
     const version = protocol === "gemini" ? "v1beta" : "v1";
     if (!/\/v1(?:beta)?\/?$/.test(address.pathname)) address.pathname += `${address.pathname.endsWith("/") ? "" : "/"}${version}`;
     const options = {

@@ -45,7 +45,13 @@ export function createSettingsWriter<T>(write: (value: T) => Promise<void>) {
             do {
                 queued?.start();
                 current = saved;
-                await current;
+                try {
+                    await current;
+                } catch (error) {
+                    // 同一笔失败只向上传递一次，避免后续不相关的 flush 被旧失败一直卡住。
+                    if (saved === current) saved = settled;
+                    throw error;
+                }
             } while (current !== saved);
         },
     };

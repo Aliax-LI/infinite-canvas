@@ -2,8 +2,10 @@ import { app, BrowserWindow, dialog, shell } from "electron";
 import { fork } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+
+const iconPath = fileURLToPath(new URL("assets/icon.png", import.meta.url));
 
 let host;
 let window;
@@ -20,7 +22,7 @@ app.on("will-quit", (event) => {
 
 function openWorkbench(origin) {
     window = new BrowserWindow({
-        title: "无限画布", width: 1280, height: 840, show: false,
+        title: "无限画布", width: 1280, height: 840, show: false, icon: iconPath,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     const contents = window.webContents;
@@ -50,6 +52,7 @@ function openWorkbench(origin) {
 }
 
 void app.whenReady().then(() => {
+    if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(iconPath);
     const { values } = parseArgs({
         args: process.argv.slice(process.defaultApp ? 2 : 1), strict: false, allowPositionals: true,
         options: { "data-dir": { type: "string" }, port: { type: "string" }, "skip-plugins": { type: "boolean" } },
