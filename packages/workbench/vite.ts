@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { readdir, readFile, realpath } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -127,13 +128,15 @@ function sameOriginProxy(): Plugin {
                         res.end();
                         return;
                     }
-                    Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream).pipe(res);
+                    await pipeline(Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream), res);
                 } catch (error) {
                     if (!res.headersSent) {
                         res.statusCode = 502;
                         res.setHeader("Content-Type", "text/plain; charset=utf-8");
+                        res.end(error instanceof Error ? error.message : "Proxy request failed");
+                    } else if (!res.writableEnded) {
+                        res.destroy();
                     }
-                    res.end(error instanceof Error ? error.message : "Proxy request failed");
                 }
             });
         },
