@@ -200,6 +200,8 @@ export function parseSub2ApiEmbedSearchParams(searchParams: URLSearchParams) {
             "audioModel",
             "theme",
             "lang",
+            "ui_mode",
+            "uiMode",
         ],
     };
 }

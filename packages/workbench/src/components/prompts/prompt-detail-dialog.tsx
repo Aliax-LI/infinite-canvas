@@ -19,7 +19,6 @@ type PromptDetailDialogProps = {
 export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAsset, container: parent }: PromptDetailDialogProps) {
     const [closing, setClosing] = useState<{ prompt: Prompt; container?: HTMLElement | null } | null>(null);
     const [activeImage, setActiveImage] = useState("");
-    const [proxyImages, setProxyImages] = useState<Set<string>>(() => new Set());
     const [failedImages, setFailedImages] = useState<Set<string>>(() => new Set());
     const [copied, setCopied] = useState(false);
     const [zoomOpen, setZoomOpen] = useState(false);
@@ -34,34 +33,17 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
 
     useEffect(() => {
         setActiveImage(selected?.coverUrl || selected?.referenceImageUrls[0] || "");
-        setProxyImages(new Set());
         setFailedImages(new Set());
         setCopied(false);
         setZoomOpen(false);
         scrollTop.current = 0;
     }, [selected]);
 
-    const resolveImageSrc = (url: string) => {
-        if (!url) return "";
-        const primary = network.url(url);
-        if (!proxyImages.has(url)) return primary;
-        return network.fallbackUrl?.(url) || primary;
-    };
-    const handleImageError = (url: string) => {
-        const primary = network.url(url);
-        const fallback = network.fallbackUrl?.(url);
-        if (!proxyImages.has(url) && fallback && fallback !== primary) {
-            setProxyImages((prev) => new Set(prev).add(url));
-            return;
-        }
-        setFailedImages((prev) => new Set(prev).add(url));
-    };
-
     const images = prompt
         ? Array.from(new Set([prompt.coverUrl, ...prompt.referenceImageUrls].filter((url) => Boolean(url) && !failedImages.has(url))))
         : [];
     const currentImage = (activeImage && !failedImages.has(activeImage) ? activeImage : images[0]) || "";
-    const resolvedCurrentImage = resolveImageSrc(currentImage);
+    const resolvedCurrentImage = currentImage ? network.url(currentImage) : "";
     const visibleTags = prompt ? prompt.tags.filter((tag) => !isRestrictedPromptTag(tag)) : [];
     const layer = { zIndex: container ? 1200 : 1000 };
 
@@ -115,7 +97,7 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                                         referrerPolicy="no-referrer"
                                         title="点击全屏放大预览"
                                         onClick={() => setZoomOpen(true)}
-                                        onError={() => handleImageError(currentImage)}
+                                        onError={() => setFailedImages((prev) => new Set(prev).add(currentImage))}
                                         className={cn(
                                             "block h-auto w-auto max-w-full cursor-zoom-in rounded-lg object-contain md:max-w-[calc(min(95vw,1240px)-360px-2rem)]",
                                             images.length > 1
@@ -129,7 +111,7 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                                         {images.slice(0, 6).map((url) => (
                                             <button key={url} type="button" onClick={() => setActiveImage(url)}
                                                 className={cn("size-12 shrink-0 cursor-pointer overflow-hidden rounded-md border-2 transition", currentImage === url ? "border-primary" : "border-transparent opacity-70 hover:opacity-100")}>
-                                                <img src={resolveImageSrc(url)} alt="" referrerPolicy="no-referrer" className="size-full object-cover" loading="lazy" onError={() => handleImageError(url)} />
+                                                <img src={network.url(url)} alt="" referrerPolicy="no-referrer" className="size-full object-cover" loading="lazy" onError={() => setFailedImages((prev) => new Set(prev).add(url))} />
                                             </button>
                                         ))}
                                     </div>

@@ -17,19 +17,9 @@ type PromptCardProps = {
 
 export function PromptCard({ item, onOpen, onCopy, onSave, onUse, compact = false }: PromptCardProps) {
     const [imageState, setImageState] = useState<"loading" | "loaded" | "failed">("loading");
-    const [useProxy, setUseProxy] = useState(false);
     const [copied, setCopied] = useState(false);
 
-    const primaryCover = item.coverUrl ? network.url(item.coverUrl) : "";
-    const fallbackCover = item.coverUrl ? (network.fallbackUrl?.(item.coverUrl) || primaryCover) : "";
-    const coverSrc = useProxy ? fallbackCover : primaryCover;
-    const handleImageError = () => {
-        if (!useProxy && fallbackCover && fallbackCover !== primaryCover) {
-            setUseProxy(true);
-            return;
-        }
-        setImageState("failed");
-    };
+    const coverSrc = item.coverUrl ? network.url(item.coverUrl) : "";
 
     const handleCopy = (event: MouseEvent<HTMLButtonElement>) => {
         event.stopPropagation();
@@ -88,7 +78,7 @@ export function PromptCard({ item, onOpen, onCopy, onSave, onUse, compact = fals
                         className={cn("block h-auto w-full transition duration-300 group-hover:scale-[1.03]", imageState === "loading" ? "opacity-0" : "opacity-100")}
                         loading="lazy"
                         onLoad={() => setImageState("loaded")}
-                        onError={handleImageError}
+                        onError={() => setImageState("failed")}
                     />
                 </button>
                 <button
@@ -130,7 +120,7 @@ export function PromptCard({ item, onOpen, onCopy, onSave, onUse, compact = fals
     return (
         <article className="prompt-card group cursor-pointer overflow-hidden transition-transform duration-200 hover:-translate-y-1">
             <button type="button" aria-label={item.title} className="prompt-card-cover block cursor-pointer text-left" onClick={onOpen}>
-                {item.coverUrl ? <img src={coverSrc} alt={item.title} referrerPolicy="no-referrer" onError={handleImageError} className="aspect-square w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" loading="lazy" />
+                {item.coverUrl ? <img src={coverSrc} alt={item.title} referrerPolicy="no-referrer" onError={() => setImageState("failed")} className="aspect-square w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" loading="lazy" />
                     : <span className="grid aspect-square w-full place-items-center bg-stone-100 text-stone-400 dark:bg-stone-900 dark:text-stone-600"><FileText className="size-8" /></span>}
             </button>
             <button type="button" className="block w-full cursor-pointer text-left" onClick={onOpen}>

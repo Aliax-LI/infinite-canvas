@@ -55,7 +55,10 @@ export default function CreatePage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [logs, setLogs] = useState<CreateLog[]>([]);
     const [activeSessionId, setActiveSessionId] = useState<string>(() => createSessionId());
-    const [type, setType] = useState<CreateMode>("image");
+    const [type, setType] = useState<CreateMode>(() => {
+        const requested = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("type") : null;
+        return requested === "agent" || requested === "video" || requested === "audio" ? requested : "image";
+    });
     const [prompt, setPrompt] = useState("");
     const [loaded, setLoaded] = useState(false);
     const [searchParams, setSearchParams] = useSearchParams();
@@ -739,11 +742,8 @@ function formatDateGroup(value: number | string) {
 }
 
 function InspirationCard({ item, onTry }: { item: Prompt; onTry: () => void }) {
-    const [useProxy, setUseProxy] = useState(false);
     const [failed, setFailed] = useState(false);
     if (failed) return null;
-    const primarySrc = network.url(item.coverUrl);
-    const fallbackSrc = network.fallbackUrl?.(item.coverUrl) || primarySrc;
     const badge = item.tags.find(isBrowseablePromptTag) || item.category || "创意灵感";
     const summary = item.description?.trim() || item.prompt;
     return (
@@ -753,14 +753,11 @@ function InspirationCard({ item, onTry }: { item: Prompt; onTry: () => void }) {
         >
             <div className="relative aspect-[16/10] w-full overflow-hidden bg-muted">
                 <img
-                    src={useProxy ? fallbackSrc : primarySrc}
+                    src={network.url(item.coverUrl)}
                     alt={item.title}
                     referrerPolicy="no-referrer"
                     loading="lazy"
-                    onError={() => {
-                        if (!useProxy && fallbackSrc !== primarySrc) setUseProxy(true);
-                        else setFailed(true);
-                    }}
+                    onError={() => setFailed(true)}
                     className="size-full object-cover transition duration-300 group-hover:scale-[1.04]"
                 />
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3.5 pb-3 pt-10">

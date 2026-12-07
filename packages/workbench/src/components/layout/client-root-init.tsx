@@ -40,12 +40,17 @@ function applyEmbedPreferences(searchParams: URLSearchParams) {
     if (theme === "light" || theme === "dark") useThemeStore.getState().setTheme(theme);
 }
 
-function stripSearchParams(searchParams: URLSearchParams, keys: string[]) {
-    for (const key of keys) searchParams.delete(key);
-    window.history.replaceState(null, "", `${window.location.pathname}${searchParams.size ? `?${searchParams}` : ""}${window.location.hash}`);
+function stripSearchParams(keys: string[]) {
+    const current = new URLSearchParams(window.location.search);
+    for (const key of keys) current.delete(key);
+    window.history.replaceState(null, "", `${window.location.pathname}${current.size ? `?${current}` : ""}${window.location.hash}`);
 }
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
+    const initialSearchRef = useRef<string | null>(null);
+    if (initialSearchRef.current === null && typeof window !== "undefined") {
+        initialSearchRef.current = window.location.search;
+    }
     const handledEmbedParams = useRef(false);
     const [groupPicker, setGroupPicker] = useState<Sub2ApiGroupPickerState | null>(null);
     const [groupSubmitting, setGroupSubmitting] = useState(false);
@@ -155,7 +160,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         if (handledEmbedParams.current) return;
-        const searchParams = new URLSearchParams(window.location.search);
+        const searchParams = new URLSearchParams(initialSearchRef.current ?? window.location.search);
         const srcHost = searchParams.get("src_host") || searchParams.get("srcHost");
         const sessionToken = searchParams.get("token");
 
@@ -163,7 +168,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
             handledEmbedParams.current = true;
             const embed = parseSub2ApiEmbedSearchParams(searchParams);
             applyEmbedPreferences(searchParams);
-            stripSearchParams(searchParams, embed.stripKeys);
+            stripSearchParams(embed.stripKeys);
             void runSub2ApiImport(srcHost, sessionToken, embed.defaults, embed.groupId);
             return;
         }
@@ -172,7 +177,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         if (theme === "light" || theme === "dark") {
             handledEmbedParams.current = true;
             useThemeStore.getState().setTheme(theme);
-            stripSearchParams(searchParams, ["theme"]);
+            stripSearchParams(["theme"]);
         }
     }, [runSub2ApiImport]);
 
