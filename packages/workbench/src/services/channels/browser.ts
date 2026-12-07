@@ -14,6 +14,6 @@ export function createBrowserChannels(): ChannelAdapter {
             await store.setItem("channels", channels);
             return channels;
         },
-        listModels: (channel, group, format, signal) => fetchChannelModels(channel.baseUrl, group.apiKey, format, network.url, signal),
+        listModels: (channel, group, format, signal) => fetchChannelModels(channel.baseUrl, group.apiKey, format, network.url, signal, network.fallbackUrl),
     };
 }

@@ -27,6 +27,12 @@ export function createBrowserNetwork(): NetworkAdapter {
                     return mode === "sync" ? `${base}/_sync/${encodeURIComponent(url)}` : `${base}/${url}`;
                 }
             }
+            return url;
+        },
+        fallbackUrl(url) {
+            if (!/^https?:\/\//i.test(url)) return url;
+            const { proxyEnabled, proxyUrl } = useConfigStore.getState().config;
+            if (proxyEnabled && normalizeLocalProxyUrl(proxyUrl)) return url;
             return toSameOriginProxyUrl(url);
         },
     };

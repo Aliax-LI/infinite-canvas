@@ -3,16 +3,30 @@ import type { ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { buildModelApiUrl } from "./script.js";
 
-export async function fetchChannelModels(baseUrl: string, apiKey: string, format: ModelListFormat, mapUrl: (url: string) => string, signal?: AbortSignal): Promise<string[]> {
+export async function fetchChannelModels(
+    baseUrl: string,
+    apiKey: string,
+    format: ModelListFormat,
+    mapUrl: (url: string) => string,
+    signal?: AbortSignal,
+    fallbackUrl?: (url: string) => string,
+): Promise<string[]> {
     const base = baseUrl.replace(/\/+$/, "");
     const root = /\/v1(?:beta)?$/i.test(base) ? base : `${base}/v1beta`;
     const endpoint = format === "gemini" ? `${root}/models` : buildModelApiUrl(baseUrl, "/models");
     const url = mapUrl(endpoint);
+    const fallback = fallbackUrl?.(endpoint);
+    const headers = format === "gemini" ? { "x-goog-api-key": apiKey, "Content-Type": "application/json" } : { Authorization: `Bearer ${apiKey}` };
     try {
-        const response = await axios.get(url, {
-            headers: format === "gemini" ? { "x-goog-api-key": apiKey, "Content-Type": "application/json" } : { Authorization: `Bearer ${apiKey}` },
-            signal,
-        });
+        let response;
+        try {
+            response = await axios.get(url, { headers, signal });
+        } catch (error) {
+            if (!fallback || fallback === url || axios.isCancel(error) || signal?.aborted || !axios.isAxiosError(error) || error.response !== undefined) {
+                throw error;
+            }
+            response = await axios.get(fallback, { headers, signal });
+        }
         if (response.data.error) throw new axios.AxiosError("Model list failed", undefined, response.config, response.request, response);
         const names = format === "gemini" ? (response.data.models || []).map((item: { name?: string }) => item.name?.replace(/^models\//, "")) : (response.data.data || []).map((item: { id?: string }) => item.id);
         return names.filter((name: string | undefined): name is string => Boolean(name)).sort((a: string, b: string) => a.localeCompare(b));

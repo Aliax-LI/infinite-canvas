@@ -1,4 +1,4 @@
-import { network } from "@workbench/services/network/runtime";
+import { network, networkFetch } from "@workbench/services/network/runtime";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { assertCallScript, toModelError } from "@infinite-canvas/model-runtime/execute";
@@ -58,7 +58,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
     const toBlob = async (source: string | Blob) => {
         if (source instanceof Blob) return source;
         try {
-            const response = await fetch(network.url(source), { signal });
+            const response = await networkFetch(source, { signal });
             if (!response.ok) throw new Error("Media request failed", { cause: response });
             return await response.blob();
         } catch (error) {
@@ -69,6 +69,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
     };
     return {
         mapUrl: network.url,
+        fallbackUrl: network.fallbackUrl,
         toBlob,
         toDataUrl: async (source) => {
             if (typeof source === "string" && source.startsWith("data:")) return source;

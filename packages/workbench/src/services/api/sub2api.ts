@@ -1,4 +1,4 @@
-import { network } from "@workbench/services/network/runtime";
+import { networkFetch } from "@workbench/services/network/runtime";
 
 export const SUB2API_EMBED_KEY_NAME = "无限画布";
 export const SUB2API_EMBED_DEFAULT_IMAGE_MODEL = "gpt-image-2";
@@ -43,7 +43,7 @@ function isUsableApiKeyPlaintext(key: string | undefined) {
 }
 
 async function sub2ApiRequest<T>(srcHost: string, sessionToken: string, path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(network.url(`${sub2ApiV1Base(srcHost)}${path}`), {
+    const response = await networkFetch(`${sub2ApiV1Base(srcHost)}${path}`, {
         ...init,
         headers: {
             Accept: "application/json",

@@ -739,8 +739,11 @@ function formatDateGroup(value: number | string) {
 }
 
 function InspirationCard({ item, onTry }: { item: Prompt; onTry: () => void }) {
+    const [useProxy, setUseProxy] = useState(false);
     const [failed, setFailed] = useState(false);
     if (failed) return null;
+    const primarySrc = network.url(item.coverUrl);
+    const fallbackSrc = network.fallbackUrl?.(item.coverUrl) || primarySrc;
     const badge = item.tags.find(isBrowseablePromptTag) || item.category || "创意灵感";
     const summary = item.description?.trim() || item.prompt;
     return (
@@ -750,10 +753,14 @@ function InspirationCard({ item, onTry }: { item: Prompt; onTry: () => void }) {
         >
             <div className="relative aspect-[16/10] w-full overflow-hidden bg-muted">
                 <img
-                    src={network.url(item.coverUrl)}
+                    src={useProxy ? fallbackSrc : primarySrc}
                     alt={item.title}
+                    referrerPolicy="no-referrer"
                     loading="lazy"
-                    onError={() => setFailed(true)}
+                    onError={() => {
+                        if (!useProxy && fallbackSrc !== primarySrc) setUseProxy(true);
+                        else setFailed(true);
+                    }}
                     className="size-full object-cover transition duration-300 group-hover:scale-[1.04]"
                 />
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3.5 pb-3 pt-10">

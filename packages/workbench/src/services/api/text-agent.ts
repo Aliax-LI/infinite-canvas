@@ -1,4 +1,4 @@
-import { network } from "@workbench/services/network/runtime";
+import { networkFetch } from "@workbench/services/network/runtime";
 import { APICallError, ToolLoopAgent, wrapLanguageModel, type ModelMessage } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -164,7 +164,7 @@ export async function runTextAgent(protocol: TextAgentProtocol, args: RunPluginA
                 return { data: new Uint8Array(await blob.arrayBuffer()), mediaType: blob.type };
             }
             if (isUrlSupportedByModel) return null;
-            const response = await fetch(network.url(url.href), { signal });
+            const response = await networkFetch(url.href, { signal });
             if (!response.ok) throw new Error("CHAT_REFERENCE_MISSING");
             return { data: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? undefined };
         })),

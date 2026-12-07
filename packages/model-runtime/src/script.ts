@@ -41,6 +41,7 @@ export type ScriptArgs = {
 
 export type ScriptHost = {
     mapUrl: (url: string) => string;
+    fallbackUrl?: (url: string) => string;
     toBlob: (source: string | Blob) => Promise<Blob>;
     toDataUrl: (source: string | Blob) => Promise<string>;
     toPublicUrl: (source: string | Blob) => Promise<string>;
@@ -103,12 +104,30 @@ function traceHeaders(headers: unknown) {
     return Object.fromEntries(Object.entries({ ...(headers as Record<string, unknown>) }).map(([name, value]) => [name, secretName.test(name) ? "***" : String(value)]));
 }
 
-async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"]) {
-    if (!onUpstream) return axios.request(request);
+async function sendAxiosWithFallback(request: AxiosRequestConfig, fallbackUrl?: string) {
+    try {
+        return await axios.request(request);
+    } catch (error) {
+        if (
+            !fallbackUrl
+            || fallbackUrl === request.url
+            || axios.isCancel(error)
+            || request.signal?.aborted
+            || !axios.isAxiosError(error)
+            || error.response !== undefined
+        ) {
+            throw error;
+        }
+        return await axios.request({ ...request, url: fallbackUrl });
+    }
+}
+
+async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"], fallbackUrl?: string) {
+    if (!onUpstream) return sendAxiosWithFallback(request, fallbackUrl);
     const entry: ModelCallUpstream = { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data) };
     let response: AxiosResponse;
     try {
-        response = await axios.request(request);
+        response = await sendAxiosWithFallback(request, fallbackUrl);
     } catch (error) {
         const failed = axios.isAxiosError(error) ? error.response : undefined;
         onUpstream({ ...entry, status: failed?.status, response: traceValue(failed?.data), error: error instanceof Error ? error.message : String(error) });
@@ -118,23 +137,28 @@ async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOpti
     return response;
 }
 
+function rawPluginUrl(config: ModelExecutionConfig, path: string) {
+    if (/^https?:/i.test(path)) return path;
+    return buildModelApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`);
+}
+
 function pluginUrl(config: ModelExecutionConfig, path: string, host: ScriptHost) {
-    if (/^https?:/i.test(path)) return host.mapUrl(path);
-    return host.mapUrl(buildModelApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`));
+    return host.mapUrl(rawPluginUrl(config, path));
 }
 
 function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions): PluginHttp {
     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+        const rawUrl = rawPluginUrl(config, path);
         const response = await traceRequest({
             method,
-            url: pluginUrl(config, path, host),
+            url: host.mapUrl(rawUrl),
             data: method === "post" ? body : undefined,
             params: opts?.params,
             headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
-        }, options?.onUpstream);
+        }, options?.onUpstream, host.fallbackUrl?.(rawUrl));
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -149,7 +173,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
-        const response = await traceRequest({ ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
+        const response = await traceRequest({ ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream, host.fallbackUrl?.(url));
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -160,10 +184,18 @@ type ScriptStreamOptions = { url: string; headers?: Record<string, string>; data
 async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost, options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void, { signal, onUpstream }: RequestOptions) {
     const url = /^https?:/i.test(options.url) ? options.url : config.baseUrl.replace(/\/+$/, "") + "/" + options.url.replace(/^\//, "");
     const headers = { "Content-Type": "application/json", Accept: "text/event-stream", ...options.headers };
-    const entry: ModelCallUpstream = { method: "POST", url: traceUrl(host.mapUrl(url)), headers: traceHeaders(headers), body: traceValue(options.data) };
+    const primary = host.mapUrl(url);
+    const fallback = host.fallbackUrl?.(url);
+    const body = JSON.stringify(options.data);
+    const entry: ModelCallUpstream = { method: "POST", url: traceUrl(primary), headers: traceHeaders(headers), body: traceValue(options.data) };
     let response: Response;
     try {
-        response = await fetch(host.mapUrl(url), { method: "POST", headers, body: JSON.stringify(options.data), signal });
+        try {
+            response = await fetch(primary, { method: "POST", headers, body, signal });
+        } catch (error) {
+            if (signal?.aborted || !fallback || fallback === primary) throw error;
+            response = await fetch(fallback, { method: "POST", headers, body, signal });
+        }
     } catch (error) {
         onUpstream?.({ ...entry, error: error instanceof Error ? error.message : String(error) });
         throw error;
