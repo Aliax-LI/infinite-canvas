@@ -29,6 +29,12 @@ export async function networkFetch(url: string, init?: RequestInit, mode?: "sync
         if (init?.signal?.aborted || mode === "sync") throw error;
         const fallback = network.fallbackUrl?.(url);
         if (!fallback || fallback === primary) throw error;
-        return await fetch(fallback, init);
+        const response = await fetch(fallback, init);
+        // 同源代理自身连不上上游（502/504）时保留原始网络错误，交由上层走无 CORS 外链回退。
+        if (response.status === 502 || response.status === 504) {
+            await response.body?.cancel();
+            throw error;
+        }
+        return response;
     }
 }

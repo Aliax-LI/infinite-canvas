@@ -400,7 +400,7 @@ function ImageResult({ log, image, index, aspectRatio, actions }: { log: ImageLo
             >
                 {image.storageKey
                     ? <ImageThumbnail storageKey={image.storageKey} alt={`生成结果 ${index + 1}`} className="size-full object-cover transition duration-300 group-hover:scale-[1.02]" />
-                    : <img src={image.dataUrl} alt={`生成结果 ${index + 1}`} className="size-full object-cover transition duration-300 group-hover:scale-[1.02]" />}
+                    : <img src={image.dataUrl} alt={`生成结果 ${index + 1}`} referrerPolicy="no-referrer" className="size-full object-cover transition duration-300 group-hover:scale-[1.02]" />}
             </button>
 
             <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-0.5 rounded-lg bg-black/60 p-1 opacity-100 backdrop-blur-md transition-opacity duration-150 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">

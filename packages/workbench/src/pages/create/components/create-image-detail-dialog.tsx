@@ -343,6 +343,7 @@ function FullResPreviewImage({
             <img
                 src={displaySrc}
                 alt={alt}
+                referrerPolicy="no-referrer"
                 title="点击全屏放大查看原图"
                 onClick={() => onOpenZoom(displaySrc)}
                 className="block h-auto w-auto max-h-[48vh] max-w-full cursor-zoom-in rounded-xl object-contain shadow-lg lg:max-h-[calc(min(90vh,920px)-2.5rem)] lg:max-w-[calc(min(95vw,1360px)-350px-2.5rem)]"

@@ -20,3 +20,34 @@ window.__RUNTIME_CONFIG__ = {
   ANALYTICS_BAIDU_ID: "${BAIDU_ID}"
 };
 EOF
+
+# 当部署在受限出网环境并提供了支持上游 HTTP_PROXY 的伴生代理服务时，将 /__proxy/ 转发给该服务。
+if [ -n "${PROXY_BACKEND_URL:-}" ]; then
+    cat > /etc/nginx/conf.d/default.conf <<EOF
+server {
+    listen 3000;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    client_max_body_size 100m;
+
+    location /__proxy/ {
+        proxy_pass ${PROXY_BACKEND_URL%/}/__proxy/;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_connect_timeout 6s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location / {
+        try_files \$uri \$uri/ /index.html;
+    }
+
+    location = /config.js {
+        add_header Cache-Control "no-store";
+    }
+}
+EOF
+fi

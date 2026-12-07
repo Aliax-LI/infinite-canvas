@@ -106,6 +106,7 @@ function loadImageMeta(url: string, options?: ImageReadOptions, timeoutMs = IMAG
     return new Promise<{ width: number; height: number } | null>((resolve, reject) => {
         if (options?.signal?.aborted) return reject(abortReason(options.signal));
         const image = new Image();
+        image.referrerPolicy = "no-referrer";
         let settled = false;
         const finish = (value: { width: number; height: number } | null) => {
             if (settled) return;
