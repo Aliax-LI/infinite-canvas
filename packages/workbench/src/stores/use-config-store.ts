@@ -324,18 +324,30 @@ export async function importSub2ApiChannel(input: {
     const channel = existing ?? createModelChannel({ name: host.at(-2) ?? host[0] ?? "Sub2API", baseUrl });
     const existingGroup = channel.groups.find((item) => item.apiKey.trim() === apiKey) ?? (channel.groups.length === 1 && !channel.groups[0].apiKey.trim() ? channel.groups[0] : undefined);
     const baseGroup = existingGroup ?? createModelGroup({ name: channel.groups.length ? `分组 ${channel.groups.length + 1}` : "默认分组", apiKey, hasApiKey: Boolean(apiKey) });
-    const incomingModels: ChannelModel[] = [...baseGroup.models];
+    const fetchedNames = [...new Set((input.modelNames ?? []).map((name) => name.trim()).filter(Boolean))];
+    const previousByName = new Map(baseGroup.models.map((item) => [item.name, item]));
+    const incomingModels: ChannelModel[] = [];
     const ensureModel = (name: string, capability?: ModelCapability) => {
         const trimmed = name.trim();
         if (!trimmed || incomingModels.some((item) => item.name === trimmed)) return;
+        const existingModel = previousByName.get(trimmed);
+        if (existingModel) {
+            incomingModels.push(existingModel);
+            return;
+        }
         const detected = detectChannelModel(trimmed);
         incomingModels.push(capability ? { ...detected, capability, scriptId: defaultCallScriptId(trimmed, capability) } : detected);
     };
-    (input.modelNames ?? []).forEach((name) => ensureModel(name));
     const defaults = input.defaults ?? {};
-    for (const capability of ["image", "text", "video", "audio"] as const) {
-        const modelName = defaults[capability]?.trim();
-        if (modelName) ensureModel(modelName, capability);
+    if (fetchedNames.length > 0) {
+        // /v1/models 已返回该 Key 真实可用模型：严格以服务端列表为准，不塞入该 Key 无权限的默认模型。
+        fetchedNames.forEach((name) => ensureModel(name));
+    } else {
+        baseGroup.models.forEach((item) => incomingModels.push(item));
+        for (const capability of ["image", "text", "video", "audio"] as const) {
+            const modelName = defaults[capability]?.trim();
+            if (modelName) ensureModel(modelName, capability);
+        }
     }
     const nextGroup = createModelGroup({ ...baseGroup, apiKey, hasApiKey: Boolean(apiKey), models: incomingModels });
     const nextGroups = existingGroup ? channel.groups.map((item) => (item.id === existingGroup.id ? nextGroup : item)) : [...channel.groups, nextGroup];
@@ -344,14 +356,39 @@ export async function importSub2ApiChannel(input: {
     const nextChannels = existing ? withoutPlaceholder.map((item) => (item === existing ? nextChannel : item)) : [...withoutPlaceholder, nextChannel];
     await updateChannels(nextChannels);
 
-    const modelUpdates: Partial<Pick<AiConfig, "imageModel" | "textModel" | "videoModel" | "audioModel">> = {};
-    if (defaults.image?.trim()) modelUpdates.imageModel = encodeGroupModel(nextGroup.id, defaults.image.trim());
-    if (defaults.text?.trim()) modelUpdates.textModel = encodeGroupModel(nextGroup.id, defaults.text.trim());
-    if (defaults.video?.trim()) modelUpdates.videoModel = encodeGroupModel(nextGroup.id, defaults.video.trim());
-    if (defaults.audio?.trim()) modelUpdates.audioModel = encodeGroupModel(nextGroup.id, defaults.audio.trim());
-    if (Object.keys(modelUpdates).length) {
-        useConfigStore.setState((state) => ({ config: { ...state.config, ...modelUpdates } }));
-    }
+    const preferredByCapability: Partial<Record<ModelCapability, string>> = {
+        image: defaults.image?.trim() || "gpt-image-2",
+        text: defaults.text?.trim() || "gpt-5.6",
+        video: defaults.video?.trim(),
+        audio: defaults.audio?.trim(),
+    };
+    const pickGroupCapabilityModel = (capability: ModelCapability) => {
+        const explicit = defaults[capability]?.trim();
+        if (explicit && nextGroup.models.some((item) => item.name === explicit)) {
+            return encodeGroupModel(nextGroup.id, explicit);
+        }
+        const preferred = preferredByCapability[capability];
+        if (preferred && nextGroup.models.some((item) => item.name === preferred && item.capability === capability)) {
+            return encodeGroupModel(nextGroup.id, preferred);
+        }
+        const firstMatch = nextGroup.models.find((item) => item.capability === capability);
+        return firstMatch ? encodeGroupModel(nextGroup.id, firstMatch.name) : "";
+    };
+    const modelUpdates: Partial<Pick<AiConfig, "imageModel" | "textModel" | "videoModel" | "audioModel">> = {
+        imageModel: pickGroupCapabilityModel("image") || undefined,
+        textModel: pickGroupCapabilityModel("text") || undefined,
+        videoModel: pickGroupCapabilityModel("video") || undefined,
+        audioModel: pickGroupCapabilityModel("audio") || undefined,
+    };
+    useConfigStore.setState((state) => ({
+        config: {
+            ...state.config,
+            ...(modelUpdates.imageModel ? { imageModel: modelUpdates.imageModel } : {}),
+            ...(modelUpdates.textModel ? { textModel: modelUpdates.textModel } : {}),
+            ...(modelUpdates.videoModel ? { videoModel: modelUpdates.videoModel } : {}),
+            ...(modelUpdates.audioModel ? { audioModel: modelUpdates.audioModel } : {}),
+        },
+    }));
     const shouldOpenConfig = nextGroup.models.length === 0;
     useConfigStore.setState({
         isConfigOpen: shouldOpenConfig,

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
-import { Ellipsis, LayoutGrid, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
+import { Ellipsis, LayoutGrid, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Settings2 } from "lucide-react";
 import type { PluginLayoutProps } from "@infinite-canvas/plugin-sdk";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -11,6 +11,7 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { CreateSession } from "@workbench/services/create/logs";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
+import { useConfigStore } from "@workbench/stores/use-config-store";
 import { useCreateSessionStore } from "@workbench/stores/use-create-session-store";
 
 const RECENT_LIMIT = 5;
@@ -134,7 +135,33 @@ export function AppSidebar({ items, brand, collapsed = false, onToggle }: Pick<P
                 </Link>) : <Empty>暂无画布</Empty>}
             </Section>
         </div>
-        {folded ? <div className="flex shrink-0 justify-center pb-3"><button type="button" onClick={onToggle} aria-label="展开侧栏" title="展开侧栏" className="grid size-8 place-items-center rounded-md text-muted-foreground cursor-pointer transition hover:text-foreground"><PanelLeftOpen className="size-4" /></button></div> : null}
+        <div className={cn("shrink-0 border-t border-border/60 p-2", folded && "flex flex-col items-center gap-1 py-2.5")}>
+            <button
+                type="button"
+                onClick={() => useConfigStore.getState().openConfigDialog(false)}
+                aria-label={folded ? "设置" : undefined}
+                title={folded ? "设置" : undefined}
+                className={cn(
+                    "flex h-10 cursor-pointer items-center overflow-hidden rounded-lg text-sm text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.045] hover:text-foreground",
+                    folded ? "w-10 justify-center px-0" : "w-full gap-2.5 px-3",
+                    collapsed ? "[&>span]:w-0 [&>span]:opacity-0" : "[&>span]:opacity-100 [&>span]:delay-100",
+                )}
+            >
+                <Settings2 className="size-4 shrink-0" />
+                <span className="min-w-0 truncate transition-opacity duration-150">设置</span>
+            </button>
+            {folded ? (
+                <button
+                    type="button"
+                    onClick={onToggle}
+                    aria-label="展开侧栏"
+                    title="展开侧栏"
+                    className="grid size-8 cursor-pointer place-items-center rounded-md text-muted-foreground transition hover:text-foreground"
+                >
+                    <PanelLeftOpen className="size-4" />
+                </button>
+            ) : null}
+        </div>
     </motion.aside>
     <Dialog.Root open={Boolean(renameTarget)} onOpenChange={(open) => { if (!open && !busy) setRenameTarget(null); }}>
         <Dialog.Portal>

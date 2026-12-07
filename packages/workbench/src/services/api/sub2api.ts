@@ -173,8 +173,8 @@ export function parseSub2ApiEmbedSearchParams(searchParams: URLSearchParams) {
     return {
         groupId: parsedGroup != null && Number.isFinite(parsedGroup) ? parsedGroup : undefined,
         defaults: {
-            image: read("image_model", "imageModel") || SUB2API_EMBED_DEFAULT_IMAGE_MODEL,
-            text: read("text_model", "textModel") || SUB2API_EMBED_DEFAULT_TEXT_MODEL,
+            image: read("image_model", "imageModel"),
+            text: read("text_model", "textModel"),
             video: read("video_model", "videoModel"),
             audio: read("audio_model", "audioModel"),
         },
