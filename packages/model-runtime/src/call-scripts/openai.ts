@@ -90,14 +90,26 @@ return data.data || data.images || data.results;`),
         invertInDark: true,
         capability: "text",
         source: createCallScriptSource("text", String.raw`if (params.tools) {
-    const reasoningModel = params.reasoningEffort !== "auto";
+    const explicitEffort = params.reasoningEffort !== "auto";
+    const nativeOpenAiReasoning = /(?:^|[/:_-])(?:gpt-[5-9]|o[134](?:$|[-_])|codex)/i.test(
+        params.model,
+    );
+    const openaiOptions = {
+        store: false,
+    };
+    if (explicitEffort) {
+        openaiOptions.forceReasoning = true;
+        openaiOptions.systemMessageMode = "system";
+        openaiOptions.reasoningEffort = params.reasoningEffort;
+        openaiOptions.reasoningSummary = "auto";
+    } else if (nativeOpenAiReasoning) {
+        // Responses 默认不回传思考摘要；仅对原生推理模型族默认请求 auto 摘要，避免在「自动」模式下干扰非 OpenAI 网关。
+        openaiOptions.forceReasoning = true;
+        openaiOptions.reasoningSummary = "auto";
+    }
     return params.utils.runTextAgent("responses", {
         providerOptions: {
-            openai: {
-                store: false,
-                // 只有用户明确选择思考层级时才按推理模型发送 reasoning，避免不支持的网关直接拒绝请求。
-                ...(reasoningModel ? { forceReasoning: true, systemMessageMode: "system", reasoningEffort: params.reasoningEffort, reasoningSummary: "detailed" } : {}),
-            },
+            openai: openaiOptions,
         },
     });
 }

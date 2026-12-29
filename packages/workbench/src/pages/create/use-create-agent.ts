@@ -224,6 +224,7 @@ export function useCreateAgent({
     const [ready, setReady] = useState(false);
     const [runningSession, setRunningSession] = useState<string | null>(null);
     const [compacting, setCompacting] = useState(false);
+    const [preparingTool, setPreparingTool] = useState<string | null>(null);
     const threadsRef = useRef<CreateAgentThread[]>([]);
     const logsRef = useRef<CreateLog[]>(logs);
     logsRef.current = logs;
@@ -497,6 +498,7 @@ export function useCreateAgent({
         const toolItemIds = new Map<string, string>();
         let assistantId = "";
         let pendingReasoning = "";
+        let pendingReasoningStarted = false;
         let reasoningStartedAt = 0;
         const completeReasoningSeconds = () => {
             if (!reasoningStartedAt) return undefined;
@@ -612,24 +614,73 @@ export function useCreateAgent({
                 },
                 onReasoningDelta: (delta) => {
                     if (!reasoningStartedAt) reasoningStartedAt = Date.now();
-                    if (!assistantId) { pendingReasoning += delta; return; }
-                    update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" ? { ...item, reasoning: (item.reasoning ?? "") + delta } : item)));
+                    if (!assistantId) {
+                        pendingReasoningStarted = true;
+                        pendingReasoning += delta;
+                        return;
+                    }
+                    update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant"
+                        ? { ...item, reasoning: (item.reasoning ?? "") + delta, reasoningDone: false }
+                        : item)));
                 },
                 onAgentEvent: (event) => {
                     if (event.type === "start-step") {
+                        setPreparingTool(null);
                         assistantId = nanoid();
-                        const reasoning = pendingReasoning || undefined;
+                        const hasPending = pendingReasoningStarted || Boolean(pendingReasoning);
+                        const reasoning = hasPending ? pendingReasoning : undefined;
                         pendingReasoning = "";
-                        if (!reasoning) reasoningStartedAt = 0;
-                        update([...latest.items, { id: assistantId, role: "assistant", text: "", reasoning, status: "running", createdAt: Date.now() }]);
+                        pendingReasoningStarted = false;
+                        if (!hasPending) reasoningStartedAt = 0;
+                        update([...latest.items, {
+                            id: assistantId,
+                            role: "assistant",
+                            text: "",
+                            ...(reasoning !== undefined ? { reasoning, reasoningDone: false } : {}),
+                            status: "running",
+                            createdAt: Date.now(),
+                        }]);
+                    } else if (event.type === "reasoning-start") {
+                        if (!reasoningStartedAt) reasoningStartedAt = Date.now();
+                        if (!assistantId) {
+                            pendingReasoningStarted = true;
+                            return;
+                        }
+                        update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant"
+                            ? { ...item, reasoning: item.reasoning ?? "", reasoningDone: false }
+                            : item)));
                     } else if (event.type === "text-delta") {
-                        update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" ? { ...item, text: item.text + event.text, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() } : item)));
+                        update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant"
+                            ? {
+                                ...item,
+                                text: item.text + event.text,
+                                ...(item.reasoning !== undefined ? { reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() } : {}),
+                            }
+                            : item)));
                     } else if (event.type === "reasoning-delta") {
                         if (!reasoningStartedAt) reasoningStartedAt = Date.now();
-                        update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" ? { ...item, reasoning: (item.reasoning ?? "") + event.text, reasoningDone: false } : item)));
-                    } else if (event.type === "tool-call") {
+                        update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant"
+                            ? { ...item, reasoning: (item.reasoning ?? "") + event.text, reasoningDone: false }
+                            : item)));
+                    } else if (event.type === "reasoning-end") {
                         if (assistantId) {
-                            update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" ? { ...item, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() } : item)));
+                            update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant"
+                                ? { ...item, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() }
+                                : item)));
+                        }
+                    } else if (event.type === "tool-input-start") {
+                        setPreparingTool(event.toolName);
+                        if (assistantId) {
+                            update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" && item.reasoning !== undefined
+                                ? { ...item, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() }
+                                : item)));
+                        }
+                    } else if (event.type === "tool-call") {
+                        setPreparingTool(null);
+                        if (assistantId) {
+                            update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" && item.reasoning !== undefined
+                                ? { ...item, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() }
+                                : item)));
                         }
                         ensureToolItem(event.toolCallId, event.toolName, event.input);
                     } else if (event.type === "tool-result") {
@@ -650,6 +701,7 @@ export function useCreateAgent({
                             : item)));
                         commit(latest, true);
                     } else if (event.type === "finish-step") {
+                        setPreparingTool(null);
                         const usage = usageOf(event.usage);
                         latest = {
                             ...latest,
@@ -657,7 +709,16 @@ export function useCreateAgent({
                                 ? event.usage.inputTokens + event.usage.outputTokens
                                 : latest.contextTokens,
                         };
-                        update(latest.items.map((item) => (item.id === assistantId && item.role === "assistant" ? { ...item, status: "done", usage, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() } : item)));
+                        update(latest.items.map((item) => {
+                            if (item.id !== assistantId || item.role !== "assistant") return item;
+                            if (item.reasoning !== undefined) {
+                                return { ...item, status: "done", usage, reasoningDone: true, reasoningSeconds: item.reasoningSeconds ?? completeReasoningSeconds() };
+                            }
+                            if ((usage.reasoningTokens ?? 0) > 0) {
+                                return { ...item, status: "done", usage, reasoning: "", reasoningDone: true };
+                            }
+                            return { ...item, status: "done", usage };
+                        }));
                         commit(latest, true);
                     }
                 },
@@ -707,6 +768,7 @@ export function useCreateAgent({
             runRef.current = null;
             setRunningSession(null);
             setCompacting(false);
+            setPreparingTool(null);
         }
     }, [commit, config, openConfigDialog, runImageSetForItem, runSingleImageForItem]);
 
@@ -826,6 +888,7 @@ export function useCreateAgent({
         ready,
         runningSession,
         compacting,
+        preparingTool,
         send,
         continueGeneration,
         confirmGeneration,

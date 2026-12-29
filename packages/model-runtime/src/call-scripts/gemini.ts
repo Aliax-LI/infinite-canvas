@@ -99,10 +99,22 @@ return results.flat();`),
     if (params.reasoningEffort === "xhigh") {
         throw new Error("TEXT_REASONING_UNSUPPORTED");
     }
+    const thinkingModel = /gemini-(?:2\.5|[3-9])|thinking/i.test(params.model);
+    const thinkingConfig = {};
+    if (params.reasoningEffort !== "auto") {
+        thinkingConfig.thinkingLevel = params.reasoningEffort;
+        thinkingConfig.includeThoughts = true;
+    } else if (thinkingModel) {
+        thinkingConfig.includeThoughts = true;
+    }
     return params.utils.runTextAgent("gemini", {
-        providerOptions: params.reasoningEffort === "auto" ? undefined : {
-            google: { thinkingConfig: { thinkingLevel: params.reasoningEffort } },
-        },
+        providerOptions: Object.keys(thinkingConfig).length
+            ? {
+                  google: {
+                      thinkingConfig,
+                  },
+              }
+            : undefined,
     });
 }
 

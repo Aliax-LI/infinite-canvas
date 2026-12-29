@@ -44,6 +44,7 @@ function forwardReasoning(response: Response, onDelta: (text: string) => void) {
         const reader = monitor.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
+        let sawSummaryDelta = false;
         try {
             while (true) {
                 const { done, value } = await reader.read();
@@ -58,9 +59,34 @@ function forwardReasoning(response: Response, onDelta: (text: string) => void) {
                         const payload = line.slice(5).trim();
                         if (!payload || payload === "[DONE]") continue;
                         try {
-                            const event = JSON.parse(payload) as { type?: unknown; delta?: unknown };
+                            const parsed = JSON.parse(payload) as {
+                                type?: unknown;
+                                delta?: unknown;
+                                text?: unknown;
+                                item?: { type?: unknown; summary?: Array<{ text?: unknown }> };
+                            };
+                            if (parsed.type === "response.reasoning_summary_text.delta" && typeof parsed.delta === "string" && parsed.delta) {
+                                sawSummaryDelta = true;
+                                continue;
+                            }
+                            if (!sawSummaryDelta && parsed.type === "response.reasoning_summary_text.done" && typeof parsed.text === "string" && parsed.text) {
+                                sawSummaryDelta = true;
+                                onDelta(parsed.text);
+                                continue;
+                            }
+                            if (!sawSummaryDelta && parsed.type === "response.output_item.done" && parsed.item?.type === "reasoning" && Array.isArray(parsed.item.summary)) {
+                                const summaryText = parsed.item.summary
+                                    .map((part) => (typeof part?.text === "string" ? part.text : ""))
+                                    .filter(Boolean)
+                                    .join("\n\n");
+                                if (summaryText) {
+                                    sawSummaryDelta = true;
+                                    onDelta(summaryText);
+                                    continue;
+                                }
+                            }
                             // DeepSeek 的 Responses 用 response.reasoning_text.delta 返回思考正文，AI SDK 只处理摘要事件，会丢掉它。
-                            const text = event.type === "response.reasoning_text.delta" && typeof event.delta === "string" ? event.delta : reasoningText(event);
+                            const text = parsed.type === "response.reasoning_text.delta" && typeof parsed.delta === "string" ? parsed.delta : reasoningText(parsed);
                             if (text) onDelta(text);
                         } catch { /* 忽略非 JSON 心跳 */ }
                     }

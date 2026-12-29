@@ -28,6 +28,7 @@ interface ReasoningContextValue {
   isOpen: boolean;
   setIsOpen: (open: boolean) => void;
   duration: number | undefined;
+  hasContent: boolean;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
@@ -46,6 +47,7 @@ export type ReasoningProps = ComponentProps<typeof Collapsible> & {
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   duration?: number;
+  hasContent?: boolean;
 };
 
 const AUTO_CLOSE_DELAY = 1000;
@@ -59,10 +61,11 @@ export const Reasoning = memo(
     defaultOpen,
     onOpenChange,
     duration: durationProp,
+    hasContent = true,
     children,
     ...props
   }: ReasoningProps) => {
-    const resolvedDefaultOpen = defaultOpen ?? isStreaming;
+    const resolvedDefaultOpen = hasContent ? (defaultOpen ?? isStreaming) : false;
     // Track if defaultOpen was explicitly set to false (to prevent auto-open)
     const isExplicitlyClosed = defaultOpen === false;
 
@@ -95,13 +98,13 @@ export const Reasoning = memo(
       }
     }, [isStreaming, setDuration]);
 
-    // Auto-open once when streaming starts (never override user's manual toggle)
+    // Auto-open once when streaming starts with content (never override user's manual toggle)
     useEffect(() => {
-      if (isStreaming && !hasAutoOpenedRef.current && !isExplicitlyClosed && !userToggledRef.current) {
+      if (isStreaming && hasContent && !hasAutoOpenedRef.current && !isExplicitlyClosed && !userToggledRef.current) {
         hasAutoOpenedRef.current = true;
         setIsOpen(true);
       }
-    }, [isStreaming, setIsOpen, isExplicitlyClosed]);
+    }, [isStreaming, hasContent, setIsOpen, isExplicitlyClosed]);
 
     // Auto-close when streaming ends (once only, and never override user's manual toggle)
     useEffect(() => {
@@ -130,8 +133,8 @@ export const Reasoning = memo(
     );
 
     const contextValue = useMemo(
-      () => ({ duration, isOpen, isStreaming, setIsOpen }),
-      [duration, isOpen, isStreaming, setIsOpen]
+      () => ({ duration, hasContent, isOpen, isStreaming, setIsOpen }),
+      [duration, hasContent, isOpen, isStreaming, setIsOpen]
     );
 
     return (
@@ -172,7 +175,25 @@ export const ReasoningTrigger = memo(
     getThinkingMessage = defaultGetThinkingMessage,
     ...props
   }: ReasoningTriggerProps) => {
-    const { isStreaming, isOpen, duration } = useReasoning();
+    const { isStreaming, isOpen, duration, hasContent } = useReasoning();
+
+    if (!hasContent) {
+      return (
+        <div
+          className={cn(
+            "flex w-full items-center gap-2 text-muted-foreground text-sm",
+            className
+          )}
+        >
+          {children ?? (
+            <>
+              <BrainIcon className="size-4" />
+              {getThinkingMessage(isStreaming, duration)}
+            </>
+          )}
+        </div>
+      );
+    }
 
     return (
       <CollapsibleTrigger

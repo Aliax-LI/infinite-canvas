@@ -593,6 +593,7 @@ export default function CreatePage() {
                                     running={agentRunning}
                                     agentMode={type === "agent"}
                                     compacting={agent.compacting}
+                                    preparingTool={agent.preparingTool}
                                     contextWindow={contextWindow}
                                     config={generationConfig}
                                     onConfirmGeneration={(item, overrides) => {

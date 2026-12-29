@@ -28,13 +28,14 @@ const toolLabels: Record<string, string> = {
 
 const numberFormat = new Intl.NumberFormat("zh-CN");
 
-export function CreateAgentConversation({ thread, logs, actions, running, agentMode, compacting, contextWindow, config, onConfirmGeneration, onRejectGeneration, onRetrySetItem }: {
+export function CreateAgentConversation({ thread, logs, actions, running, agentMode, compacting, preparingTool, contextWindow, config, onConfirmGeneration, onRejectGeneration, onRetrySetItem }: {
     thread: CreateAgentThread;
     logs: CreateLog[];
     actions: CreateEntryActions;
     running: boolean;
     agentMode: boolean;
     compacting?: boolean;
+    preparingTool?: string | null;
     contextWindow?: number;
     config: AiConfig;
     onConfirmGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>, overrides: Partial<AiConfig>) => Promise<void>;
@@ -61,7 +62,17 @@ export function CreateAgentConversation({ thread, logs, actions, running, agentM
     const usage = getAgentUsage(thread.items.slice(Math.max(0, lastUser)).flatMap((item) => item.role === "assistant" && item.usage ? [item.usage] : []));
     const activeTool = thread.items.findLast((item) => item.role === "tool" && (item.status === "running" || item.status === "generating"));
     const streaming = thread.items.findLast((item) => item.role === "assistant" && item.status === "running");
-    const showStatus = Boolean(compacting) || (running && !activeTool && !(streaming?.role === "assistant" && (streaming.text || streaming.reasoning)));
+    const hasStreamingOutput = streaming?.role === "assistant" && Boolean(streaming.text || streaming.reasoning !== undefined);
+    const showStatus = Boolean(compacting) || (running && !activeTool && (Boolean(preparingTool) || !hasStreamingOutput));
+    const statusLabel = compacting
+        ? "正在压缩上下文…"
+        : preparingTool === "generate_image_set"
+            ? "正在编排套图分镜与提示词…"
+            : preparingTool === "generate_image"
+                ? "正在编写生图提示词…"
+                : preparingTool
+                    ? `正在准备${toolLabels[preparingTool] ?? "工具"}…`
+                    : "正在思考…";
     // 只在 Agent 真正给出回复、并且本轮没有等待确认或仍在执行的工具时展示本轮汇总。
     const roundItems = thread.items.slice(Math.max(0, lastUser));
     const pending = roundItems.some((item) => item.role === "tool" && (item.status === "running" || item.status === "waiting" || item.status === "generating"));
@@ -74,7 +85,7 @@ export function CreateAgentConversation({ thread, logs, actions, running, agentM
                 ? <CreateEntry key={entry.log.id} log={entry.log} actions={actions} />
                 : <AgentItem key={entry.item.id} item={entry.item} logs={logs} config={config} actions={actions} onConfirmGeneration={onConfirmGeneration} onRejectGeneration={onRejectGeneration} onRetrySetItem={onRetrySetItem} />)}
             {waiting && !running ? <p role="status" className="text-sm text-muted-foreground">等待你在生成卡片中确认后继续…</p> : null}
-            {showStatus ? <AgentStatus label={compacting ? "正在压缩上下文…" : "正在思考…"} /> : null}
+            {showStatus ? <AgentStatus label={statusLabel} /> : null}
             {answered ? <UsageSummary usage={usage} contextTokens={thread.contextTokens} contextWindow={contextWindow} /> : null}
         </div>
     );
@@ -138,10 +149,21 @@ function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectG
     );
     if (item.role === "tool") return <ToolItem item={item} logs={logs} config={config} actions={actions} onConfirmGeneration={onConfirmGeneration} onRejectGeneration={onRejectGeneration} onRetrySetItem={onRetrySetItem} />;
     // 只调用工具、没有文字和思考的步骤不渲染空消息，用量统一累计到本轮汇总。
-    if (!item.text && !item.reasoning) return null;
+    const hasReasoning = item.reasoning !== undefined;
+    const hasReasoningText = Boolean(item.reasoning?.trim());
+    if (!item.text && !hasReasoning) return null;
     return (
         <Message from="assistant" className="max-w-full">
-            {item.reasoning ? <Reasoning isStreaming={item.status === "running" && !item.reasoningDone} duration={item.reasoningSeconds}><ReasoningTrigger /><ReasoningContent>{item.reasoning}</ReasoningContent></Reasoning> : null}
+            {hasReasoning ? (
+                <Reasoning
+                    isStreaming={item.status === "running" && !item.reasoningDone}
+                    duration={item.reasoningSeconds}
+                    hasContent={hasReasoningText}
+                >
+                    <ReasoningTrigger />
+                    {hasReasoningText ? <ReasoningContent>{item.reasoning!}</ReasoningContent> : null}
+                </Reasoning>
+            ) : null}
             {item.text ? <MessageResponse className="agent-streamdown" isAnimating={item.status === "running"} lineNumbers={false} controls={{ code: { copy: true, download: false }, table: { copy: true, download: false, fullscreen: false } }} translations={{ copyCode: "复制代码", copied: "已复制", copyLink: "复制链接" }}>{item.text}</MessageResponse> : null}
         </Message>
     );
