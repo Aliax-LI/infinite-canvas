@@ -1,11 +1,12 @@
 import { networkFetch } from "@workbench/services/network/runtime";
 
-export const SUB2API_EMBED_KEY_NAME = "无限画布";
+export const SUB2API_EMBED_IMAGE_KEY_NAME = "无限画布-生图";
+export const SUB2API_EMBED_AGENT_KEY_NAME = "无限画布-Agent";
 export const SUB2API_EMBED_DEFAULT_IMAGE_MODEL = "gpt-image-2";
-export const SUB2API_EMBED_DEFAULT_TEXT_MODEL = "gpt-5.6";
+export const SUB2API_EMBED_DEFAULT_TEXT_MODEL = "gpt-6.1-sol";
 
 type Sub2ApiEnvelope<T> = { code: number; message?: string; data?: T };
-type Sub2ApiKeyRecord = {
+export type Sub2ApiKeyRecord = {
     id: number;
     key: string;
     name: string;
@@ -78,10 +79,12 @@ async function getSub2ApiKeyById(srcHost: string, sessionToken: string, id: numb
     return sub2ApiRequest<Sub2ApiKeyRecord>(srcHost, sessionToken, `/keys/${id}`, { method: "GET" });
 }
 
-async function findSub2ApiKeyByEmbedName(srcHost: string, sessionToken: string) {
+export async function findSub2ApiEmbedKeys(srcHost: string, sessionToken: string): Promise<{ imageKey?: Sub2ApiKeyRecord; agentKey?: Sub2ApiKeyRecord }> {
     const pageSize = 100;
     let page = 1;
     let total = Infinity;
+    let imageKey: Sub2ApiKeyRecord | undefined;
+    let agentKey: Sub2ApiKeyRecord | undefined;
     while ((page - 1) * pageSize < total) {
         const timezone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
         const list = await sub2ApiRequest<Sub2ApiKeyList>(
@@ -91,12 +94,16 @@ async function findSub2ApiKeyByEmbedName(srcHost: string, sessionToken: string) 
             { method: "GET" },
         );
         total = list.total ?? list.items?.length ?? 0;
-        const match = list.items?.find((item) => item.name?.trim() === SUB2API_EMBED_KEY_NAME);
-        if (match) return match;
+        for (const item of list.items ?? []) {
+            const name = item.name?.trim();
+            if (!imageKey && name === SUB2API_EMBED_IMAGE_KEY_NAME) imageKey = item;
+            if (!agentKey && name === SUB2API_EMBED_AGENT_KEY_NAME) agentKey = item;
+        }
+        if (imageKey && agentKey) break;
         if (!list.items?.length || list.items.length < pageSize) break;
         page += 1;
     }
-    return undefined;
+    return { imageKey, agentKey };
 }
 
 async function resolvePlaintextFromRecord(srcHost: string, sessionToken: string, record: Sub2ApiKeyRecord) {
@@ -149,8 +156,92 @@ export function suggestSub2ApiGroupId(groups: Sub2ApiGroup[], urlGroupId?: numbe
     return pickSub2ApiGroupId({ items: groups });
 }
 
-export async function findSub2ApiEmbedKey(srcHost: string, sessionToken: string) {
-    return findSub2ApiKeyByEmbedName(srcHost, sessionToken);
+const IMAGE_GROUP_PATTERN = /image|img|生图|绘图|画图|绘画|图像|flux|dalle|midjourney/i;
+
+function normalizeGroupName(name?: string) {
+    return (name ?? "").toLowerCase().replace(/（/g, "(").replace(/）/g, ")").replace(/\s+/g, "");
+}
+
+function isPreferredImageGroupName(name?: string) {
+    const normalized = normalizeGroupName(name);
+    return normalized.includes("gpt生图") || (normalized.includes("gpt") && normalized.includes("生图"));
+}
+
+function isPreferredAgentGroupName(name?: string) {
+    const normalized = normalizeGroupName(name);
+    return normalized.includes("gptplus(特惠分组)") || (normalized.includes("gptplus") && normalized.includes("特惠"));
+}
+
+export function matchSub2ApiImageGroupId(groups: Sub2ApiGroup[], urlGroupId?: number) {
+    if (urlGroupId != null && Number.isFinite(urlGroupId) && groups.some((group) => group.id === urlGroupId)) return urlGroupId;
+    const exact = groups.find((group) => normalizeGroupName(group.name) === "gpt生图");
+    if (exact) return exact.id;
+    const preferred = groups.find((group) => isPreferredImageGroupName(group.name));
+    if (preferred) return preferred.id;
+    const matched = groups.find((group) => IMAGE_GROUP_PATTERN.test(group.name ?? ""));
+    if (matched) return matched.id;
+    return groups.length === 1 ? groups[0].id : undefined;
+}
+
+export function matchSub2ApiAgentGroupId(groups: Sub2ApiGroup[], urlGroupId?: number) {
+    if (urlGroupId != null && Number.isFinite(urlGroupId) && groups.some((group) => group.id === urlGroupId)) return urlGroupId;
+    const exact = groups.find((group) => normalizeGroupName(group.name).includes("gptplus(特惠分组)"));
+    if (exact) return exact.id;
+    const fuzzy = groups.find((group) => isPreferredAgentGroupName(group.name));
+    if (fuzzy) return fuzzy.id;
+    return groups.length === 1 ? groups[0].id : undefined;
+}
+
+export function resolveSub2ApiRoleGroupIds(params: {
+    groups: Sub2ApiGroup[];
+    url?: { imageGroupId?: number; agentGroupId?: number };
+    existingImageKey?: Sub2ApiKeyRecord;
+    existingAgentKey?: Sub2ApiKeyRecord;
+}) {
+    const { groups, url, existingImageKey, existingAgentKey } = params;
+    const validGroupId = (id?: number | null) => {
+        if (id == null || !Number.isFinite(id) || id <= 0) return undefined;
+        if (groups.length === 0 || groups.some((group) => group.id === id)) return id;
+        return undefined;
+    };
+    const preferredImageId = groups.find((group) => normalizeGroupName(group.name) === "gpt生图")?.id
+        ?? groups.find((group) => isPreferredImageGroupName(group.name))?.id;
+    const preferredAgentId = groups.find((group) => normalizeGroupName(group.name).includes("gptplus(特惠分组)"))?.id
+        ?? groups.find((group) => isPreferredAgentGroupName(group.name))?.id;
+
+    const existingImageId = existingImageKey && sub2ApiKeyHasGroup(existingImageKey)
+        ? validGroupId(existingImageKey.group_id ?? existingImageKey.group?.id)
+        : undefined;
+    const existingAgentId = existingAgentKey && sub2ApiKeyHasGroup(existingAgentKey)
+        ? validGroupId(existingAgentKey.group_id ?? existingAgentKey.group?.id)
+        : undefined;
+    const existingImageGroup = existingImageId != null
+        ? (groups.find((group) => group.id === existingImageId) ?? existingImageKey?.group)
+        : undefined;
+    const existingAgentGroup = existingAgentId != null
+        ? (groups.find((group) => group.id === existingAgentId) ?? existingAgentKey?.group)
+        : undefined;
+
+    return {
+        imageGroupId: validGroupId(url?.imageGroupId)
+            ?? preferredImageId
+            ?? (existingImageGroup && IMAGE_GROUP_PATTERN.test(existingImageGroup.name ?? "") ? existingImageId : undefined)
+            ?? matchSub2ApiImageGroupId(groups)
+            ?? existingImageId,
+        agentGroupId: validGroupId(url?.agentGroupId)
+            ?? preferredAgentId
+            ?? (existingAgentGroup && isPreferredAgentGroupName(existingAgentGroup.name) ? existingAgentId : undefined)
+            ?? matchSub2ApiAgentGroupId(groups)
+            ?? existingAgentId,
+    };
+}
+
+export function suggestSub2ApiRoleGroupIds(groups: Sub2ApiGroup[], url?: { imageGroupId?: number; agentGroupId?: number }) {
+    const fallback = suggestSub2ApiGroupId(groups);
+    return {
+        imageGroupId: matchSub2ApiImageGroupId(groups, url?.imageGroupId) ?? fallback,
+        agentGroupId: matchSub2ApiAgentGroupId(groups, url?.agentGroupId) ?? fallback,
+    };
 }
 
 export type Sub2ApiEmbedDefaults = {
@@ -168,10 +259,15 @@ export function parseSub2ApiEmbedSearchParams(searchParams: URLSearchParams) {
         }
         return "";
     };
-    const groupRaw = read("group_id", "groupId", "default_group_id", "defaultGroupId");
-    const parsedGroup = groupRaw ? Number(groupRaw) : undefined;
+    const parseGroup = (...keys: string[]) => {
+        const raw = read(...keys);
+        if (!raw) return undefined;
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) ? parsed : undefined;
+    };
     return {
-        groupId: parsedGroup != null && Number.isFinite(parsedGroup) ? parsedGroup : undefined,
+        imageGroupId: parseGroup("image_group_id", "imageGroupId", "group_id", "groupId", "default_group_id", "defaultGroupId"),
+        agentGroupId: parseGroup("agent_group_id", "agentGroupId", "text_group_id", "textGroupId"),
         defaults: {
             image: read("image_model", "imageModel"),
             text: read("text_model", "textModel"),
@@ -188,6 +284,12 @@ export function parseSub2ApiEmbedSearchParams(searchParams: URLSearchParams) {
             "groupId",
             "default_group_id",
             "defaultGroupId",
+            "image_group_id",
+            "imageGroupId",
+            "agent_group_id",
+            "agentGroupId",
+            "text_group_id",
+            "textGroupId",
             "src_url",
             "srcUrl",
             "image_model",
@@ -207,7 +309,7 @@ export function parseSub2ApiEmbedSearchParams(searchParams: URLSearchParams) {
 }
 
 export async function createSub2ApiKey(srcHost: string, sessionToken: string, options?: { name?: string; groupId?: number | null }) {
-    const payload: { name: string; group_id?: number } = { name: options?.name?.trim() || SUB2API_EMBED_KEY_NAME };
+    const payload: { name: string; group_id?: number } = { name: options?.name?.trim() || SUB2API_EMBED_IMAGE_KEY_NAME };
     if (options?.groupId != null && Number.isFinite(options.groupId)) payload.group_id = options.groupId;
     const created = await sub2ApiRequest<Sub2ApiKeyRecord>(srcHost, sessionToken, "/keys", {
         method: "POST",
@@ -218,19 +320,23 @@ export async function createSub2ApiKey(srcHost: string, sessionToken: string, op
     return apiKey;
 }
 
-/** 嵌入打开：已有「无限画布」密钥则复用，否则创建；明文不可见时用本地已导入的 Key。 */
-export async function provisionSub2ApiGatewayKey(
+/** 按角色复用或创建密钥；传入新分组且与远端绑定不同时同步更新分组。 */
+export async function provisionSub2ApiRoleKey(
     srcHost: string,
     sessionToken: string,
-    options?: { groupId?: number | null; localApiKey?: string | null },
+    options: { keyName: string; groupId?: number | null; existing?: Sub2ApiKeyRecord; localApiKey?: string | null },
 ) {
-    const existing = await findSub2ApiKeyByEmbedName(srcHost, sessionToken);
+    const existing = options.existing;
     if (existing) {
+        const currentGroupId = existing.group_id ?? existing.group?.id;
+        if (options.groupId != null && Number.isFinite(options.groupId) && currentGroupId !== options.groupId) {
+            await updateSub2ApiKeyGroup(srcHost, sessionToken, existing.id, options.groupId);
+        }
         const fromRemote = await resolvePlaintextFromRecord(srcHost, sessionToken, existing);
         if (fromRemote) return fromRemote;
-        const local = options?.localApiKey?.trim();
+        const local = options.localApiKey?.trim();
         if (local) return local;
         throw new Sub2ApiRequestError("SUB2API_EMBED_KEY_EXISTS", "SUB2API_EMBED_KEY_EXISTS");
     }
-    return createSub2ApiKey(srcHost, sessionToken, { name: SUB2API_EMBED_KEY_NAME, groupId: options?.groupId });
+    return createSub2ApiKey(srcHost, sessionToken, { name: options.keyName, groupId: options.groupId });
 }

@@ -1,9 +1,9 @@
-import type { ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
+import type { FetchedChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
 
 export interface ChannelAdapter {
     load(): Promise<ModelChannel[] | null>;
     save(channels: ModelChannel[]): Promise<ModelChannel[]>;
-    listModels(channel: ModelChannel, group: ModelGroup, format: ModelListFormat, signal?: AbortSignal): Promise<string[]>;
+    listModels(channel: ModelChannel, group: ModelGroup, format: ModelListFormat, signal?: AbortSignal): Promise<FetchedChannelModel[]>;
 }
 
 export let channels: ChannelAdapter;

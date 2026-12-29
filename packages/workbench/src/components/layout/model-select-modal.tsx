@@ -1,4 +1,4 @@
-import type { ModelGroup } from "@infinite-canvas/shared/channels";
+import type { FetchedChannelModel, ModelGroup } from "@infinite-canvas/shared/channels";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { CircleX, Search, X } from "lucide-react";
@@ -6,20 +6,21 @@ import { Dialog } from "radix-ui";
 import { useRef, useState } from "react";
 
 import { ModelIcon } from "@workbench/components/model-icon";
+import { formatContextWindowLabel } from "@workbench/lib/model-utils";
 import styles from "./app-config-modal.module.css";
 
-export type FetchedModelList = { models: string[]; trigger: HTMLButtonElement; signal: AbortSignal };
+export type FetchedModelList = { models: FetchedChannelModel[]; trigger: HTMLButtonElement; signal: AbortSignal };
 
-export function ModelSelectModal({ group, models, trigger, signal, onConfirm, onClose }: FetchedModelList & { group: ModelGroup; onConfirm: (names: string[]) => void; onClose: () => void }) {
+export function ModelSelectModal({ group, models, trigger, signal, onConfirm, onClose }: FetchedModelList & { group: ModelGroup; onConfirm: (models: FetchedChannelModel[]) => void; onClose: () => void }) {
     const dismissed = useRef(false);
     const searchInput = useRef<HTMLInputElement>(null);
     const container = trigger.closest<HTMLElement>('[role="dialog"]');
     const [selected, setSelected] = useState(() => new Set<string>());
     const [search, setSearch] = useState("");
     const existing = new Set(group.models.map((model) => model.name));
-    const visible = models.filter((name) => name.toLowerCase().includes(search.toLowerCase()));
-    const selectable = visible.filter((name) => !existing.has(name));
-    const selectedCount = selectable.filter((name) => selected.has(name)).length;
+    const visible = models.filter((item) => item.name.toLowerCase().includes(search.toLowerCase()));
+    const selectable = visible.filter((item) => !existing.has(item.name));
+    const selectedCount = selectable.filter((item) => selected.has(item.name)).length;
 
     const dismiss = () => {
         dismissed.current = true;
@@ -37,7 +38,7 @@ export function ModelSelectModal({ group, models, trigger, signal, onConfirm, on
     const selectVisible = (checked: boolean) => {
         setSelected((current) => {
             const next = new Set(current);
-            selectable.forEach((name) => checked ? next.add(name) : next.delete(name));
+            selectable.forEach((item) => checked ? next.add(item.name) : next.delete(item.name));
             return next;
         });
     };
@@ -72,19 +73,29 @@ export function ModelSelectModal({ group, models, trigger, signal, onConfirm, on
                             </div>
                             <div className="min-h-0 overflow-y-auto overscroll-contain">
                                 {visible.length ? <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-                                    {visible.map((name) => <label key={name} className="flex min-h-6 min-w-0 cursor-pointer items-start gap-2 pr-2 has-disabled:cursor-not-allowed">
-                                        <input type="checkbox" className="workbench-checkbox size-4 shrink-0 self-center" checked={existing.has(name) || selected.has(name)} disabled={existing.has(name)} onChange={(event) => toggle(name, event.target.checked)} />
-                                        <span className="flex min-w-0 items-start gap-2"><ModelIcon model={name} className="mt-0.5" />
-                                            <span className="min-w-0 [overflow-wrap:anywhere]">{name}{existing.has(name) && <span className="ml-2 text-xs text-(--channel-tertiary)">已添加</span>}</span>
-                                        </span>
-                                    </label>)}
+                                    {visible.map((item) => {
+                                        const ctxLabel = formatContextWindowLabel(item.contextWindow);
+                                        return (
+                                            <label key={item.name} className="flex min-h-6 min-w-0 cursor-pointer items-start gap-2 pr-2 has-disabled:cursor-not-allowed">
+                                                <input type="checkbox" className="workbench-checkbox size-4 shrink-0 self-center" checked={existing.has(item.name) || selected.has(item.name)} disabled={existing.has(item.name)} onChange={(event) => toggle(item.name, event.target.checked)} />
+                                                <span className="flex min-w-0 items-start gap-2">
+                                                    <ModelIcon model={item.name} className="mt-0.5" />
+                                                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                                                        {item.name}
+                                                        {ctxLabel ? <span className="ml-1.5 rounded bg-foreground/[0.06] px-1 py-0.5 text-[10px] tabular-nums text-(--channel-secondary)">{ctxLabel}</span> : null}
+                                                        {existing.has(item.name) ? <span className="ml-2 text-xs text-(--channel-tertiary)">已添加</span> : null}
+                                                    </span>
+                                                </span>
+                                            </label>
+                                        );
+                                    })}
                                 </div> : <div className="py-8 text-center text-sm text-(--channel-secondary)">没有匹配的模型，请调整搜索词。</div>}
                             </div>
                         </div>
                         <footer className="mt-3 flex flex-wrap justify-end gap-2">
                             <Dialog.Close asChild><Button type="button" variant="outline" aria-label="取消">取 消</Button></Dialog.Close>
                             <Button type="button" disabled={!selected.size} onClick={() => {
-                                if (!signal.aborted) onConfirm(models.filter((name) => selected.has(name)));
+                                if (!signal.aborted) onConfirm(models.filter((item) => selected.has(item.name)));
                                 dismiss();
                             }}>添加所选模型{selected.size ? `（${selected.size}）` : ""}</Button>
                         </footer>

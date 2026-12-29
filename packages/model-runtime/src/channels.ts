@@ -1,7 +1,48 @@
 import axios from "axios";
-import type { ModelListFormat } from "@infinite-canvas/shared/channels";
+import type { FetchedChannelModel, ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { buildModelApiUrl } from "./script.js";
+
+const CONTEXT_WINDOW_KEYS = [
+    "context_length",
+    "context_window",
+    "contextWindow",
+    "contextLength",
+    "inputTokenLimit",
+    "input_token_limit",
+    "max_context_length",
+    "max_context_tokens",
+    "max_input_tokens",
+    "max_prompt_tokens",
+    "max_model_len",
+] as const;
+
+function parsePositiveContextWindow(value: unknown): number | undefined {
+    const num = typeof value === "number"
+        ? value
+        : typeof value === "string" && /^\d+$/.test(value.trim())
+            ? Number(value.trim())
+            : NaN;
+    if (!Number.isFinite(num) || num < 1024) return undefined;
+    return Math.round(num);
+}
+
+function extractModelContextWindow(item: unknown): number | undefined {
+    if (!item || typeof item !== "object") return undefined;
+    const record = item as Record<string, unknown>;
+    const containers: Record<string, unknown>[] = [record];
+    for (const nestedKey of ["limits", "top_provider", "architecture", "metadata"]) {
+        const nested = record[nestedKey];
+        if (nested && typeof nested === "object") containers.push(nested as Record<string, unknown>);
+    }
+    for (const container of containers) {
+        for (const key of CONTEXT_WINDOW_KEYS) {
+            const parsed = parsePositiveContextWindow(container[key]);
+            if (parsed !== undefined) return parsed;
+        }
+    }
+    return undefined;
+}
 
 export async function fetchChannelModels(
     baseUrl: string,
@@ -10,7 +51,7 @@ export async function fetchChannelModels(
     mapUrl: (url: string) => string,
     signal?: AbortSignal,
     fallbackUrl?: (url: string) => string,
-): Promise<string[]> {
+): Promise<FetchedChannelModel[]> {
     const base = baseUrl.replace(/\/+$/, "");
     const root = /\/v1(?:beta)?$/i.test(base) ? base : `${base}/v1beta`;
     const endpoint = format === "gemini" ? `${root}/models` : buildModelApiUrl(baseUrl, "/models");
@@ -28,8 +69,26 @@ export async function fetchChannelModels(
             response = await axios.get(fallback, { headers, signal });
         }
         if (response.data.error) throw new axios.AxiosError("Model list failed", undefined, response.config, response.request, response);
-        const names = format === "gemini" ? (response.data.models || []).map((item: { name?: string }) => item.name?.replace(/^models\//, "")) : (response.data.data || []).map((item: { id?: string }) => item.id);
-        return names.filter((name: string | undefined): name is string => Boolean(name)).sort((a: string, b: string) => a.localeCompare(b));
+        const rawList: unknown[] = format === "gemini"
+            ? (Array.isArray(response.data.models) ? response.data.models : [])
+            : (Array.isArray(response.data.data) ? response.data.data : []);
+        const byName = new Map<string, FetchedChannelModel>();
+        for (const item of rawList) {
+            if (!item || typeof item !== "object") continue;
+            const rawName = format === "gemini"
+                ? (item as { name?: string }).name?.replace(/^models\//, "")
+                : (item as { id?: string }).id;
+            const name = rawName?.trim();
+            if (!name) continue;
+            const contextWindow = extractModelContextWindow(item);
+            const existing = byName.get(name);
+            if (!existing) {
+                byName.set(name, contextWindow !== undefined ? { name, contextWindow } : { name });
+            } else if (existing.contextWindow === undefined && contextWindow !== undefined) {
+                byName.set(name, { name, contextWindow });
+            }
+        }
+        return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
     } catch (error) {
         signal?.throwIfAborted();
         if (axios.isCancel(error)) throw error;

@@ -14,13 +14,15 @@ type ModelPickerProps = {
     value?: string;
     onChange: (model: string) => void;
     capability?: ModelCapability;
+    badge?: string;
+    heading?: string;
     className?: string;
     fullWidth?: boolean;
     placeholder?: string;
     onMissingConfig?: () => void;
 };
 
-export function ModelPicker({ id, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
+export function ModelPicker({ id, config, value, onChange, capability, badge, heading, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
     const pickerId = useId();
     const triggerRef = useRef<HTMLButtonElement>(null);
     const searchInput = useRef<HTMLInputElement>(null);
@@ -89,8 +91,14 @@ export function ModelPicker({ id, config, value, onChange, capability, className
                     )}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
+                    aria-label={badge ? `${badge}模型：${selected ? modelOptionName(selected) : pickerPlaceholder}` : undefined}
                     title={selected ? modelOptionLabel(config, selected) : pickerPlaceholder}
                 >
+                    {badge ? (
+                        <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-muted-foreground">
+                            {badge}
+                        </span>
+                    ) : null}
                     <ModelIcon model={selected} />
                     <span className="min-w-0 flex-1 truncate text-left">{selected ? modelOptionName(selected) : current ? "请先选择模型" : pickerPlaceholder}</span>
                     <ChevronDownIcon className="pointer-events-none size-3.5 text-muted-foreground/80" />
@@ -111,6 +119,11 @@ export function ModelPicker({ id, config, value, onChange, capability, className
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
             >
+                {heading ? (
+                    <div className="px-1.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground">
+                        {heading}
+                    </div>
+                ) : null}
                 <div className="mb-1 flex h-7 items-center gap-1.5 rounded-lg bg-foreground/[0.045] px-2">
                     <Search className="size-3.5 shrink-0 text-muted-foreground/75" aria-hidden />
                     <input

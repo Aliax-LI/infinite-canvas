@@ -6,6 +6,11 @@ import type { AgentModelSettings } from "./model-execution.js";
 
 export type ModelListFormat = "openai" | "gemini";
 
+export type FetchedChannelModel = {
+    name: string;
+    contextWindow?: number;
+};
+
 export type ChannelModel = {
     name: string;
     capability: ModelCapability;

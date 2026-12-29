@@ -7,16 +7,17 @@ import { toast } from "sonner";
 
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
-import { defaultCallScriptId, detectChannelModel } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, defaultContextWindow, detectChannelModel } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { listCallScripts } from "./use-call-script-store";
-import type { ModelChannel, ModelGroup, ChannelModel } from "@infinite-canvas/shared/channels";
+import type { FetchedChannelModel, ModelChannel, ModelGroup, ChannelModel } from "@infinite-canvas/shared/channels";
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import type { AgentModelSettings, ModelCall, ReasoningEffort } from "@infinite-canvas/shared/model-execution";
 
 export type AiConfig = {
     agentSettings?: AgentModelSettings;
+    agentConfirmBeforeGenerate: boolean;
     channelMode: "remote" | "local";
     baseUrl: string;
     apiKey: string;
@@ -57,6 +58,7 @@ export const LOCAL_PROXY_PACKAGE = "@basketikun/canvas-proxy";
 export const DEFAULT_LOCAL_PROXY_URL = "http://127.0.0.1:23210";
 
 export const defaultConfig: AiConfig = {
+    agentConfirmBeforeGenerate: false,
     channelMode: "local",
     baseUrl: OPENAI_BASE_URL,
     apiKey: "",
@@ -203,7 +205,21 @@ export function normalizeChannelModels(models: ChannelModel[]): ChannelModel[] {
         if (seen.has(model.name)) return false;
         seen.add(model.name);
         return true;
-    }).map((model) => ({ ...model, scriptId: model.scriptId ?? defaultCallScriptId(model.name, model.capability) }));
+    }).map((model) => {
+        const scriptId = model.scriptId ?? defaultCallScriptId(model.name, model.capability);
+        if (model.capability === "text" && model.agentSettings?.contextWindow === undefined && model.agentSettings?.autoCompact !== false) {
+            return {
+                ...model,
+                scriptId,
+                agentSettings: {
+                    ...model.agentSettings,
+                    contextWindow: defaultContextWindow(model.name),
+                    autoCompact: true,
+                },
+            };
+        }
+        return { ...model, scriptId };
+    });
 }
 
 export function createModelGroup({ id = nanoid(), name = "新分组", apiKey = "", hasApiKey = false, models = [] }: Partial<ModelGroup> = {}): ModelGroup {
@@ -297,21 +313,51 @@ function normalizeChannelBaseUrl(value: string) {
     return value.trim().replace(/\/+$/, "");
 }
 
-export function findImportedChannelApiKey(baseUrl: string) {
+function normalizeModelId(value: string) {
+    return value.trim().toLowerCase().replace(/[\s_]+/g, "-");
+}
+
+function pickPreferredGroupModel(group: ModelGroup, capability: ModelCapability, explicit?: string, preferred?: string) {
+    const candidates = group.models.filter((item) => item.capability === capability);
+    const findMatch = (raw?: string, anyCapability = false) => {
+        const target = raw?.trim();
+        if (!target) return undefined;
+        const normalized = normalizeModelId(target);
+        const pool = anyCapability ? group.models : candidates;
+        return pool.find((item) => item.name === target)
+            ?? pool.find((item) => normalizeModelId(item.name) === normalized)
+            ?? pool.find((item) => normalizeModelId(item.name).includes(normalized));
+    };
+    const matched = findMatch(explicit, true) ?? findMatch(preferred) ?? candidates[0];
+    return matched ? encodeGroupModel(group.id, matched.name) : "";
+}
+
+function normalizeGroupLabel(name?: string) {
+    return (name ?? "").trim().toLowerCase().replace(/（/g, "(").replace(/）/g, ")").replace(/\s+/g, "");
+}
+
+export function findImportedSub2ApiKeys(baseUrl: string) {
     const normalized = normalizeChannelBaseUrl(baseUrl);
-    if (!normalized) return undefined;
+    if (!normalized) return {};
     const channel = useConfigStore.getState().config.channels.find((item) => normalizeChannelBaseUrl(item.baseUrl) === normalized);
-    return channel?.groups.find((group) => group.apiKey.trim())?.apiKey.trim();
+    if (!channel) return {};
+    const imageGroup = channel.groups.find((group) => /生图|image|img/i.test(group.name)) ?? channel.groups[0];
+    const agentGroup = channel.groups.find((group) => /ai\s*助手|gpt\s*plus|特惠|agent/i.test(group.name))
+        ?? channel.groups.find((group) => group !== imageGroup)
+        ?? channel.groups[1];
+    return {
+        imageApiKey: imageGroup?.apiKey.trim() || undefined,
+        agentApiKey: agentGroup?.apiKey.trim() || undefined,
+    };
 }
 
 export async function importSub2ApiChannel(input: {
     baseUrl: string;
-    apiKey: string;
-    modelNames?: string[];
+    imageGroup: { name?: string; apiKey: string; modelNames?: FetchedChannelModel[] };
+    agentGroup: { name?: string; apiKey: string; modelNames?: FetchedChannelModel[] };
     defaults?: Partial<Record<ModelCapability, string>>;
 }) {
     const baseUrl = normalizeChannelBaseUrl(input.baseUrl);
-    const apiKey = input.apiKey.trim();
     if (!baseUrl) return { status: "missing-base-url" as const };
     let host: string[];
     try {
@@ -319,83 +365,126 @@ export async function importSub2ApiChannel(input: {
     } catch {
         return { status: "invalid-base-url" as const };
     }
+    const defaults = input.defaults ?? {};
     const current = useConfigStore.getState().config.channels;
     const existing = current.find((item) => normalizeChannelBaseUrl(item.baseUrl) === baseUrl);
     const channel = existing ?? createModelChannel({ name: host.at(-2) ?? host[0] ?? "Sub2API", baseUrl });
-    const existingGroup = channel.groups.find((item) => item.apiKey.trim() === apiKey) ?? (channel.groups.length === 1 && !channel.groups[0].apiKey.trim() ? channel.groups[0] : undefined);
-    const baseGroup = existingGroup ?? createModelGroup({ name: channel.groups.length ? `分组 ${channel.groups.length + 1}` : "默认分组", apiKey, hasApiKey: Boolean(apiKey) });
-    const fetchedNames = [...new Set((input.modelNames ?? []).map((name) => name.trim()).filter(Boolean))];
-    const previousByName = new Map(baseGroup.models.map((item) => [item.name, item]));
-    const incomingModels: ChannelModel[] = [];
-    const ensureModel = (name: string, capability?: ModelCapability) => {
-        const trimmed = name.trim();
-        if (!trimmed || incomingModels.some((item) => item.name === trimmed)) return;
-        const existingModel = previousByName.get(trimmed);
-        if (existingModel) {
-            incomingModels.push(existingModel);
-            return;
+
+    const buildRoleGroup = (
+        displayName: string,
+        aliasNames: string[],
+        apiKey: string,
+        modelNames: FetchedChannelModel[] | undefined,
+        fallbackCapability: ModelCapability,
+        fallbackModelName: string,
+        usedIds: Set<string>,
+    ) => {
+        const trimmedKey = apiKey.trim();
+        const matchNames = new Set([displayName, ...aliasNames].map(normalizeGroupLabel).filter(Boolean));
+        const reused = channel.groups.find((item) => !usedIds.has(item.id) && matchNames.has(normalizeGroupLabel(item.name)))
+            ?? channel.groups.find((item) => !usedIds.has(item.id) && item.apiKey.trim() === trimmedKey)
+            ?? (channel.groups.length === 1 && !usedIds.has(channel.groups[0].id) && !channel.groups[0].apiKey.trim() ? channel.groups[0] : undefined);
+        if (reused) usedIds.add(reused.id);
+        const baseGroup = reused ?? createModelGroup({ name: displayName, apiKey: trimmedKey, hasApiKey: Boolean(trimmedKey) });
+        const fetchedByName = new Map<string, FetchedChannelModel>();
+        for (const item of modelNames ?? []) {
+            const name = item.name.trim();
+            if (!name) continue;
+            const prev = fetchedByName.get(name);
+            if (!prev || (prev.contextWindow === undefined && item.contextWindow !== undefined)) {
+                fetchedByName.set(name, item.contextWindow !== undefined ? { name, contextWindow: item.contextWindow } : { name });
+            }
         }
-        const detected = detectChannelModel(trimmed);
-        incomingModels.push(capability ? { ...detected, capability, scriptId: defaultCallScriptId(trimmed, capability) } : detected);
+        const fetchedList = [...fetchedByName.values()];
+        const previousByName = new Map(baseGroup.models.map((item) => [item.name, item]));
+        const incomingModels: ChannelModel[] = [];
+        const ensureModel = (name: string, capability?: ModelCapability, contextWindow?: number) => {
+            const trimmed = name.trim();
+            if (!trimmed || incomingModels.some((item) => item.name === trimmed)) return;
+            const existingModel = previousByName.get(trimmed);
+            if (existingModel) {
+                if (existingModel.capability === "text" && existingModel.agentSettings?.contextWindow === undefined && existingModel.agentSettings?.autoCompact !== false && contextWindow !== undefined) {
+                    incomingModels.push({
+                        ...existingModel,
+                        agentSettings: { ...existingModel.agentSettings, contextWindow, autoCompact: true },
+                    });
+                } else {
+                    incomingModels.push(existingModel);
+                }
+                return;
+            }
+            const detected = detectChannelModel(trimmed, contextWindow);
+            incomingModels.push(capability ? {
+                ...detected,
+                capability,
+                scriptId: defaultCallScriptId(trimmed, capability),
+                ...(capability === "text" ? { agentSettings: { contextWindow: contextWindow ?? defaultContextWindow(trimmed), autoCompact: true } } : { agentSettings: undefined }),
+            } : detected);
+        };
+        if (fetchedList.length > 0) {
+            // /v1/models 已返回该 Key 真实可用模型：严格以服务端列表为准，不塞入该 Key 无权限的默认模型。
+            fetchedList.forEach((item) => ensureModel(item.name, undefined, item.contextWindow));
+        } else {
+            baseGroup.models.forEach((item) => incomingModels.push(item));
+            ensureModel(defaults[fallbackCapability]?.trim() || fallbackModelName, fallbackCapability);
+        }
+        return createModelGroup({ ...baseGroup, name: displayName, apiKey: trimmedKey, hasApiKey: Boolean(trimmedKey), models: incomingModels });
     };
-    const defaults = input.defaults ?? {};
-    if (fetchedNames.length > 0) {
-        // /v1/models 已返回该 Key 真实可用模型：严格以服务端列表为准，不塞入该 Key 无权限的默认模型。
-        fetchedNames.forEach((name) => ensureModel(name));
-    } else {
-        baseGroup.models.forEach((item) => incomingModels.push(item));
-        for (const capability of ["image", "text", "video", "audio"] as const) {
-            const modelName = defaults[capability]?.trim();
-            if (modelName) ensureModel(modelName, capability);
-        }
-    }
-    const nextGroup = createModelGroup({ ...baseGroup, apiKey, hasApiKey: Boolean(apiKey), models: incomingModels });
-    const nextGroups = existingGroup ? channel.groups.map((item) => (item.id === existingGroup.id ? nextGroup : item)) : [...channel.groups, nextGroup];
-    const nextChannel = { ...channel, groups: nextGroups };
-    const withoutPlaceholder = apiKey ? current.filter((item) => item === existing || !isUnconfiguredDefaultChannel(item)) : current;
+
+    const usedGroupIds = new Set<string>();
+    const imageGroup = buildRoleGroup(
+        input.imageGroup.name?.trim() || "GPT 生图",
+        ["生图", "GPT 生图"],
+        input.imageGroup.apiKey,
+        input.imageGroup.modelNames,
+        "image",
+        "gpt-image-2",
+        usedGroupIds,
+    );
+    usedGroupIds.add(imageGroup.id);
+    const agentGroup = buildRoleGroup(
+        input.agentGroup.name?.trim() || "AI 助手",
+        ["AI 助手", "GPT Plus(特惠分组)"],
+        input.agentGroup.apiKey,
+        input.agentGroup.modelNames,
+        "text",
+        "gpt-6.1-sol",
+        usedGroupIds,
+    );
+    usedGroupIds.add(agentGroup.id);
+    const preservedGroups = channel.groups.filter((item) => !usedGroupIds.has(item.id));
+    const nextChannel = { ...channel, groups: [imageGroup, agentGroup, ...preservedGroups] };
+
+    const hasAnyKey = Boolean(input.imageGroup.apiKey.trim() || input.agentGroup.apiKey.trim());
+    const withoutPlaceholder = hasAnyKey ? current.filter((item) => item === existing || !isUnconfiguredDefaultChannel(item)) : current;
     const nextChannels = existing ? withoutPlaceholder.map((item) => (item === existing ? nextChannel : item)) : [...withoutPlaceholder, nextChannel];
     await updateChannels(nextChannels);
 
-    const preferredByCapability: Partial<Record<ModelCapability, string>> = {
-        image: defaults.image?.trim() || "gpt-image-2",
-        text: defaults.text?.trim() || "gpt-5.6",
-        video: defaults.video?.trim(),
-        audio: defaults.audio?.trim(),
-    };
-    const pickGroupCapabilityModel = (capability: ModelCapability) => {
-        const explicit = defaults[capability]?.trim();
-        if (explicit && nextGroup.models.some((item) => item.name === explicit)) {
-            return encodeGroupModel(nextGroup.id, explicit);
-        }
-        const preferred = preferredByCapability[capability];
-        if (preferred && nextGroup.models.some((item) => item.name === preferred && item.capability === capability)) {
-            return encodeGroupModel(nextGroup.id, preferred);
-        }
-        const firstMatch = nextGroup.models.find((item) => item.capability === capability);
-        return firstMatch ? encodeGroupModel(nextGroup.id, firstMatch.name) : "";
-    };
-    const modelUpdates: Partial<Pick<AiConfig, "imageModel" | "textModel" | "videoModel" | "audioModel">> = {
-        imageModel: pickGroupCapabilityModel("image") || undefined,
-        textModel: pickGroupCapabilityModel("text") || undefined,
-        videoModel: pickGroupCapabilityModel("video") || undefined,
-        audioModel: pickGroupCapabilityModel("audio") || undefined,
-    };
+    const imageModel = pickPreferredGroupModel(imageGroup, "image", defaults.image, "gpt-image-2")
+        || pickPreferredGroupModel(agentGroup, "image", defaults.image, "gpt-image-2");
+    const textModel = pickPreferredGroupModel(agentGroup, "text", defaults.text, "gpt-6.1-sol")
+        || pickPreferredGroupModel(imageGroup, "text", defaults.text, "gpt-6.1-sol");
+    const videoModel = pickPreferredGroupModel(imageGroup, "video", defaults.video)
+        || pickPreferredGroupModel(agentGroup, "video", defaults.video);
+    const audioModel = pickPreferredGroupModel(imageGroup, "audio", defaults.audio)
+        || pickPreferredGroupModel(agentGroup, "audio", defaults.audio);
+
     useConfigStore.setState((state) => ({
         config: {
             ...state.config,
-            ...(modelUpdates.imageModel ? { imageModel: modelUpdates.imageModel } : {}),
-            ...(modelUpdates.textModel ? { textModel: modelUpdates.textModel } : {}),
-            ...(modelUpdates.videoModel ? { videoModel: modelUpdates.videoModel } : {}),
-            ...(modelUpdates.audioModel ? { audioModel: modelUpdates.audioModel } : {}),
+            ...(imageModel ? { imageModel } : {}),
+            ...(textModel ? { textModel } : {}),
+            ...(videoModel ? { videoModel } : {}),
+            ...(audioModel ? { audioModel } : {}),
         },
     }));
-    const shouldOpenConfig = nextGroup.models.length === 0;
+    const shouldOpenConfig = imageGroup.models.length === 0 && agentGroup.models.length === 0;
     useConfigStore.setState({
         isConfigOpen: shouldOpenConfig,
-        configSelection: { tab: "builtin:channels", channelId: nextChannel.id, groupId: nextGroup.id },
+        configSelection: { tab: "builtin:channels", channelId: nextChannel.id, groupId: agentGroup.id },
         autoFetchGroupId: null,
     });
-    return { status: existing ? ("updated" as const) : ("created" as const), channelName: nextChannel.name, channelId: nextChannel.id, groupId: nextGroup.id, ready: !shouldOpenConfig };
+    return { status: existing ? ("updated" as const) : ("created" as const), channelName: nextChannel.name, channelId: nextChannel.id, groupId: agentGroup.id, ready: !shouldOpenConfig };
 }
 
 /** 地址栏带 baseUrl 与 apiKey 时补齐渠道与分组，读取后立即从地址栏移除；模型由渠道设置面板自动拉取。 */

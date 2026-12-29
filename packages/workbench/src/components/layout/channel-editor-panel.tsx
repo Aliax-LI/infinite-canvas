@@ -1,5 +1,5 @@
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
-import type { ChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
+import type { ChannelModel, FetchedChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
@@ -12,7 +12,7 @@ import { toast } from "sonner";
 
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { defaultCallScriptId, detectChannelModel } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, defaultContextWindow, detectChannelModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
@@ -79,14 +79,35 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
         patchGroup({ models: group!.models.filter((model) => !names.has(model.name)) });
         setSelected((current) => new Set([...current].filter((name) => !names.has(name))));
     };
-    const addModels = (names: string[]) => {
+    const addModels = (incoming: FetchedChannelModel[]) => {
         const current = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)!;
-        onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: [...item.models, ...names.filter((name) => !item.models.some((model) => model.name === name)).map(detectChannelModel)] } : item) });
+        const incomingByName = new Map(incoming.map((entry) => [entry.name, entry]));
+        onChange({
+            ...current,
+            groups: current.groups.map((item) => {
+                if (item.id !== groupId) return item;
+                // 若接口返回了上下文窗口，顺便回填当前分组中同名且未自定义上限的文本模型。
+                const updatedExisting = item.models.map((model) => {
+                    const meta = incomingByName.get(model.name);
+                    if (model.capability === "text" && meta?.contextWindow !== undefined && model.agentSettings?.contextWindow === undefined && model.agentSettings?.autoCompact !== false) {
+                        return {
+                            ...model,
+                            agentSettings: { ...model.agentSettings, contextWindow: meta.contextWindow, autoCompact: true },
+                        };
+                    }
+                    return model;
+                });
+                const additions = incoming
+                    .filter((entry) => !item.models.some((model) => model.name === entry.name))
+                    .map((entry) => detectChannelModel(entry.name, entry.contextWindow));
+                return { ...item, models: [...updatedExisting, ...additions] };
+            }),
+        });
         setSearch("");
     };
     const addManual = () => {
         if (!manual) return;
-        addModels([manual]);
+        addModels([{ name: manual }]);
         setManual("");
     };
     const fetchModels = async (trigger: HTMLButtonElement) => {
@@ -100,7 +121,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
         setLoading(true);
         try {
             await channelWrites.flush();
-            const models = [...new Set(await channels.listModels(channel, group!, listFormat, controller.signal))];
+            const models = await channels.listModels(channel, group!, listFormat, controller.signal);
             if (controller.signal.aborted) return;
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
@@ -203,7 +224,14 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel, spo
                                                 <span className="min-w-0 flex-1 truncate text-left text-xs">{script?.name ?? "选择调用方式"}</span>
                                                 <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
                                             </SettingsButton>
-                                            <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: defaultCallScriptId(model.name, capability) })} />
+                                            <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({
+                                                ...model,
+                                                capability,
+                                                scriptId: defaultCallScriptId(model.name, capability),
+                                                ...(capability === "text" && model.agentSettings?.contextWindow === undefined && model.agentSettings?.autoCompact !== false
+                                                    ? { agentSettings: { ...model.agentSettings, contextWindow: defaultContextWindow(model.name), autoCompact: true } }
+                                                    : {}),
+                                            })} />
                                             <ChannelRemoveConfirmation question={`移除模型「${model.name}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
                                                 <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${model.name}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
                                             </ChannelRemoveConfirmation>

@@ -19,7 +19,18 @@ export function createHttpChannels(): ChannelAdapter {
             try {
                 const response = await fetch("/api/channels/models", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ groupId: group.id, format }), signal });
                 const data = await response.json();
-                if (response.ok && Array.isArray(data) && data.every((item) => typeof item === "string")) return data;
+                if (response.ok && Array.isArray(data)) {
+                    return data.flatMap((item) => {
+                        if (typeof item === "string") return [{ name: item }];
+                        if (item && typeof item === "object" && typeof (item as { name?: unknown }).name === "string") {
+                            const contextWindow = (item as { contextWindow?: unknown }).contextWindow;
+                            return [typeof contextWindow === "number" && Number.isFinite(contextWindow)
+                                ? { name: (item as { name: string }).name, contextWindow }
+                                : { name: (item as { name: string }).name }];
+                        }
+                        return [];
+                    });
+                }
                 const code = data?.error?.code;
                 if (code === "STORAGE_UNAVAILABLE" || code === "STORAGE_INVALID") throw new StorageError(code);
                 throw new ModelExecutionError(Object.hasOwn(modelErrorMessages, code) ? code : "MODEL_LIST_FAILED");

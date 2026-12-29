@@ -9,20 +9,21 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { usePromptSourceScheduler } from "@workbench/hooks/use-prompt-source-scheduler";
 import { ensurePluginsLoaded } from "@workbench/lib/plugins/manager";
 import {
+    SUB2API_EMBED_AGENT_KEY_NAME,
+    SUB2API_EMBED_IMAGE_KEY_NAME,
     Sub2ApiRequestError,
-    createSub2ApiKey,
-    findSub2ApiEmbedKey,
+    findSub2ApiEmbedKeys,
     listSub2ApiGroups,
     parseSub2ApiEmbedSearchParams,
-    provisionSub2ApiGatewayKey,
-    sub2ApiKeyHasGroup,
-    suggestSub2ApiGroupId,
-    updateSub2ApiKeyGroup,
+    provisionSub2ApiRoleKey,
+    resolveSub2ApiRoleGroupIds,
+    suggestSub2ApiRoleGroupIds,
     type Sub2ApiEmbedDefaults,
     type Sub2ApiGroup,
+    type Sub2ApiKeyRecord,
 } from "@workbench/services/api/sub2api";
 import { channels } from "@workbench/services/channels/runtime";
-import { createModelChannel, createModelGroup, findImportedChannelApiKey, importSub2ApiChannel } from "@workbench/stores/use-config-store";
+import { createModelChannel, createModelGroup, findImportedSub2ApiKeys, importSub2ApiChannel } from "@workbench/stores/use-config-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 
 type Sub2ApiGroupPickerState = {
@@ -30,9 +31,10 @@ type Sub2ApiGroupPickerState = {
     sessionToken: string;
     defaults: Sub2ApiEmbedDefaults;
     groups: Sub2ApiGroup[];
-    groupId: number | undefined;
-    /** 已有「无限画布」Key 但未绑分组时，确认后 PUT 更新 */
-    existingKeyId?: number;
+    imageGroupId: number | undefined;
+    agentGroupId: number | undefined;
+    existingImageKey?: Sub2ApiKeyRecord;
+    existingAgentKey?: Sub2ApiKeyRecord;
 };
 
 function applyEmbedPreferences(searchParams: URLSearchParams) {
@@ -58,100 +60,149 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     usePromptSourceScheduler();
     useEffect(() => { void ensurePluginsLoaded().catch((error) => console.error("[plugins] startup failed", error)); }, []);
 
-    const finishSub2ApiImport = useCallback(async (srcHost: string, gatewayKey: string, defaults: Sub2ApiEmbedDefaults) => {
-        const baseUrl = srcHost.trim().replace(/\/+$/, "");
-        let modelNames: string[] = [];
+    const fetchGroupModels = useCallback(async (baseUrl: string, apiKey: string) => {
         try {
             const tempChannel = createModelChannel({ baseUrl });
-            const tempGroup = createModelGroup({ apiKey: gatewayKey, hasApiKey: true });
-            modelNames = [...new Set(await channels.listModels(tempChannel, tempGroup, "openai"))];
+            const tempGroup = createModelGroup({ apiKey, hasApiKey: true });
+            return await channels.listModels(tempChannel, tempGroup, "openai");
         } catch {
-            modelNames = [];
+            return [];
         }
-        const result = await importSub2ApiChannel({ baseUrl, apiKey: gatewayKey, modelNames, defaults });
-        if (result.status === "created") toast.success(result.ready ? `已自动接入「${result.channelName}」，直接输入画面即可生图` : `已导入渠道「${result.channelName}」`, workbenchMessageOptions.success);
-        else if (result.status === "updated") toast.success(result.ready ? `已更新「${result.channelName}」，直接输入画面即可生图` : `已更新渠道「${result.channelName}」`, workbenchMessageOptions.success);
-        else if (result.status === "missing-base-url") toast.error("链接中缺少服务地址。", workbenchMessageOptions.error);
-        else toast.error("链接中的服务地址无效，需要以 http:// 或 https:// 开头。", workbenchMessageOptions.error);
     }, []);
 
-    const openGroupPicker = useCallback(
-        (payload: Omit<Sub2ApiGroupPickerState, "groups" | "groupId"> & { groups: Sub2ApiGroup[]; urlGroupId?: number }) => {
-            setGroupPicker({
-                ...payload,
-                groupId: suggestSub2ApiGroupId(payload.groups, payload.urlGroupId),
-            });
-        },
-        [],
-    );
+    const provisionAndImportSub2Api = useCallback(async (params: {
+        srcHost: string;
+        sessionToken: string;
+        defaults: Sub2ApiEmbedDefaults;
+        groups?: Sub2ApiGroup[];
+        imageGroupId: number;
+        agentGroupId: number;
+        existingImageKey?: Sub2ApiKeyRecord;
+        existingAgentKey?: Sub2ApiKeyRecord;
+    }) => {
+        const baseUrl = params.srcHost.trim().replace(/\/+$/, "");
+        const localKeys = findImportedSub2ApiKeys(params.srcHost);
+        const imageGroupName = params.groups?.find((item) => item.id === params.imageGroupId)?.name?.trim() || params.existingImageKey?.group?.name?.trim();
+        const agentGroupName = params.groups?.find((item) => item.id === params.agentGroupId)?.name?.trim() || params.existingAgentKey?.group?.name?.trim();
+        const [imageApiKey, agentApiKey] = await Promise.all([
+            provisionSub2ApiRoleKey(params.srcHost, params.sessionToken, {
+                keyName: SUB2API_EMBED_IMAGE_KEY_NAME,
+                groupId: params.imageGroupId,
+                existing: params.existingImageKey,
+                localApiKey: localKeys.imageApiKey,
+            }),
+            provisionSub2ApiRoleKey(params.srcHost, params.sessionToken, {
+                keyName: SUB2API_EMBED_AGENT_KEY_NAME,
+                groupId: params.agentGroupId,
+                existing: params.existingAgentKey,
+                localApiKey: localKeys.agentApiKey,
+            }),
+        ]);
+        const [imageModels, agentModels] = await Promise.all([
+            fetchGroupModels(baseUrl, imageApiKey),
+            fetchGroupModels(baseUrl, agentApiKey),
+        ]);
+        const result = await importSub2ApiChannel({
+            baseUrl,
+            imageGroup: { name: imageGroupName, apiKey: imageApiKey, modelNames: imageModels },
+            agentGroup: { name: agentGroupName, apiKey: agentApiKey, modelNames: agentModels },
+            defaults: params.defaults,
+        });
+        if (result.status === "created") toast.success(result.ready ? `已自动接入「${result.channelName}」（生图 + AI 助手）` : `已导入渠道「${result.channelName}」`, workbenchMessageOptions.success);
+        else if (result.status === "updated") toast.success(result.ready ? `已更新「${result.channelName}」（生图 + AI 助手）` : `已更新渠道「${result.channelName}」`, workbenchMessageOptions.success);
+        else if (result.status === "missing-base-url") toast.error("链接中缺少服务地址。", workbenchMessageOptions.error);
+        else toast.error("链接中的服务地址无效，需要以 http:// 或 https:// 开头。", workbenchMessageOptions.error);
+    }, [fetchGroupModels]);
 
-    const runSub2ApiImport = useCallback(async (srcHost: string, sessionToken: string, defaults: Sub2ApiEmbedDefaults, urlGroupId?: number) => {
-        const localApiKey = findImportedChannelApiKey(srcHost);
-        const loadingId = toast.loading("正在导入 Sub2API 渠道配置…");
+    const runSub2ApiImport = useCallback(async (
+        srcHost: string,
+        sessionToken: string,
+        defaults: Sub2ApiEmbedDefaults,
+        urlGroups: { imageGroupId?: number; agentGroupId?: number },
+    ) => {
+        const loadingId = toast.loading("正在导入 Sub2API 生图与 AI 助手渠道…");
         try {
-            let groups: Sub2ApiGroup[] = [];
-            try {
-                groups = await listSub2ApiGroups(srcHost, sessionToken);
-            } catch {
-                groups = [];
-            }
+            const [groups, existing] = await Promise.all([
+                listSub2ApiGroups(srcHost, sessionToken).catch(() => [] as Sub2ApiGroup[]),
+                findSub2ApiEmbedKeys(srcHost, sessionToken),
+            ]);
+            const { imageGroupId: resolvedImageGroupId, agentGroupId: resolvedAgentGroupId } = resolveSub2ApiRoleGroupIds({
+                groups,
+                url: urlGroups,
+                existingImageKey: existing.imageKey,
+                existingAgentKey: existing.agentKey,
+            });
 
-            const existing = await findSub2ApiEmbedKey(srcHost, sessionToken);
-            if (existing) {
-                if (!sub2ApiKeyHasGroup(existing) && groups.length >= 1) {
-                    toast.dismiss(loadingId);
-                    openGroupPicker({ srcHost, sessionToken, defaults, groups, urlGroupId, existingKeyId: existing.id });
-                    return;
-                }
-                const gatewayKey = await provisionSub2ApiGatewayKey(srcHost, sessionToken, { localApiKey });
-                await finishSub2ApiImport(srcHost, gatewayKey, defaults);
+            if (resolvedImageGroupId != null && resolvedAgentGroupId != null) {
+                await provisionAndImportSub2Api({
+                    srcHost,
+                    sessionToken,
+                    defaults,
+                    groups,
+                    imageGroupId: resolvedImageGroupId,
+                    agentGroupId: resolvedAgentGroupId,
+                    existingImageKey: existing.imageKey,
+                    existingAgentKey: existing.agentKey,
+                });
                 return;
             }
 
             if (groups.length >= 1) {
+                const suggested = suggestSub2ApiRoleGroupIds(groups, {
+                    imageGroupId: resolvedImageGroupId,
+                    agentGroupId: resolvedAgentGroupId,
+                });
                 toast.dismiss(loadingId);
-                openGroupPicker({ srcHost, sessionToken, defaults, groups, urlGroupId });
+                setGroupPicker({
+                    srcHost,
+                    sessionToken,
+                    defaults,
+                    groups,
+                    imageGroupId: suggested.imageGroupId,
+                    agentGroupId: suggested.agentGroupId,
+                    existingImageKey: existing.imageKey,
+                    existingAgentKey: existing.agentKey,
+                });
                 return;
             }
 
-            if (urlGroupId == null) {
-                toast.error("未能获取可用分组，请在 Sub2API 中手动创建密钥后导入。", workbenchMessageOptions.error);
-                return;
-            }
-
-            const gatewayKey = await createSub2ApiKey(srcHost, sessionToken, { groupId: urlGroupId });
-            await finishSub2ApiImport(srcHost, gatewayKey, defaults);
+            toast.error("未能获取可用分组，请在 Sub2API 中手动创建密钥后导入。", workbenchMessageOptions.error);
         } catch (error) {
             if (error instanceof Sub2ApiRequestError && error.code === "SUB2API_EMBED_KEY_EXISTS") {
-                toast.error("已存在「无限画布」密钥但无法读取明文，请在渠道设置中手动填写。", workbenchMessageOptions.error);
+                toast.error("已存在「无限画布」相关密钥但无法读取明文，请在渠道设置中手动填写。", workbenchMessageOptions.error);
                 return;
             }
             toast.error(error instanceof Sub2ApiRequestError ? error.message : "Sub2API 渠道导入失败，请重试。", workbenchMessageOptions.error);
         } finally {
             toast.dismiss(loadingId);
         }
-    }, [finishSub2ApiImport, openGroupPicker]);
+    }, [provisionAndImportSub2Api]);
 
     const confirmGroupPick = async () => {
-        if (!groupPicker?.groupId) {
-            toast.warning("请先选择一个分组。", workbenchMessageOptions.warning);
+        if (!groupPicker?.imageGroupId || !groupPicker?.agentGroupId) {
+            toast.warning("请分别为生图和 AI 助手选择分组。", workbenchMessageOptions.warning);
             return;
         }
         setGroupSubmitting(true);
-        const loadingId = toast.loading("正在导入 Sub2API 渠道配置…");
+        const loadingId = toast.loading("正在导入 Sub2API 生图与 AI 助手渠道…");
         try {
-            let gatewayKey: string;
-            if (groupPicker.existingKeyId) {
-                await updateSub2ApiKeyGroup(groupPicker.srcHost, groupPicker.sessionToken, groupPicker.existingKeyId, groupPicker.groupId);
-                const localApiKey = findImportedChannelApiKey(groupPicker.srcHost);
-                gatewayKey = await provisionSub2ApiGatewayKey(groupPicker.srcHost, groupPicker.sessionToken, { localApiKey });
-            } else {
-                gatewayKey = await createSub2ApiKey(groupPicker.srcHost, groupPicker.sessionToken, { groupId: groupPicker.groupId });
-            }
-            await finishSub2ApiImport(groupPicker.srcHost, gatewayKey, groupPicker.defaults);
+            await provisionAndImportSub2Api({
+                srcHost: groupPicker.srcHost,
+                sessionToken: groupPicker.sessionToken,
+                defaults: groupPicker.defaults,
+                groups: groupPicker.groups,
+                imageGroupId: groupPicker.imageGroupId,
+                agentGroupId: groupPicker.agentGroupId,
+                existingImageKey: groupPicker.existingImageKey,
+                existingAgentKey: groupPicker.existingAgentKey,
+            });
             setGroupPicker(null);
         } catch (error) {
-            toast.error(error instanceof Sub2ApiRequestError ? error.message : "Sub2API 渠道导入失败，请重试。", workbenchMessageOptions.error);
+            if (error instanceof Sub2ApiRequestError && error.code === "SUB2API_EMBED_KEY_EXISTS") {
+                toast.error("已存在「无限画布」相关密钥但无法读取明文，请在渠道设置中手动填写。", workbenchMessageOptions.error);
+            } else {
+                toast.error(error instanceof Sub2ApiRequestError ? error.message : "Sub2API 渠道导入失败，请重试。", workbenchMessageOptions.error);
+            }
         } finally {
             toast.dismiss(loadingId);
             setGroupSubmitting(false);
@@ -169,7 +220,10 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
             const embed = parseSub2ApiEmbedSearchParams(searchParams);
             applyEmbedPreferences(searchParams);
             stripSearchParams(embed.stripKeys);
-            void runSub2ApiImport(srcHost, sessionToken, embed.defaults, embed.groupId);
+            void runSub2ApiImport(srcHost, sessionToken, embed.defaults, {
+                imageGroupId: embed.imageGroupId,
+                agentGroupId: embed.agentGroupId,
+            });
             return;
         }
 
@@ -193,31 +247,52 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
                         </Dialog.Close>
                         <Dialog.Title className="pr-8 text-base font-semibold">选择 Sub2API 分组</Dialog.Title>
                         <p className="mt-2 text-sm text-muted-foreground">
-                            {groupPicker?.existingKeyId
-                                ? "检测到已有的「无限画布」密钥尚未绑定分组，请选择要绑定的分组。"
-                                : "请选择用于创建「无限画布」密钥的分组，创建后将自动拉取可用模型。"}
+                            请分别为「生图」和「AI 助手」选择分组，系统将自动创建或绑定对应密钥并拉取可用模型。
                         </p>
-                        <div className="mt-4">
-                            <Select
-                                value={groupPicker?.groupId != null ? String(groupPicker.groupId) : ""}
-                                onValueChange={(value) => setGroupPicker((current) => (current ? { ...current, groupId: Number(value) } : current))}
-                            >
-                                <SelectTrigger className="w-full">
-                                    <SelectValue placeholder="请选择分组" />
-                                </SelectTrigger>
-                                <SelectContent className="z-[1100]">
-                                    {groupPicker?.groups.map((group) => (
-                                        <SelectItem key={group.id} value={String(group.id)}>
-                                            {group.name?.trim() || `分组 #${group.id}`}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                        <div className="mt-4 space-y-3.5">
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-medium text-foreground">生图分组</label>
+                                <Select
+                                    value={groupPicker?.imageGroupId != null ? String(groupPicker.imageGroupId) : ""}
+                                    onValueChange={(value) => setGroupPicker((current) => (current ? { ...current, imageGroupId: Number(value) } : current))}
+                                >
+                                    <SelectTrigger className="w-full" aria-label="生图分组">
+                                        <SelectValue placeholder="请选择生图分组" />
+                                    </SelectTrigger>
+                                    <SelectContent className="z-[1100]">
+                                        {groupPicker?.groups.map((group) => (
+                                            <SelectItem key={group.id} value={String(group.id)}>
+                                                {group.name?.trim() || `分组 #${group.id}`}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                                <p className="text-[11px] text-muted-foreground">用于创建/绑定「{SUB2API_EMBED_IMAGE_KEY_NAME}」密钥（推荐 GPT 生图，默认 gpt-image-2）。</p>
+                            </div>
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-medium text-foreground">AI 助手分组</label>
+                                <Select
+                                    value={groupPicker?.agentGroupId != null ? String(groupPicker.agentGroupId) : ""}
+                                    onValueChange={(value) => setGroupPicker((current) => (current ? { ...current, agentGroupId: Number(value) } : current))}
+                                >
+                                    <SelectTrigger className="w-full" aria-label="AI 助手分组">
+                                        <SelectValue placeholder="请选择 AI 助手分组" />
+                                    </SelectTrigger>
+                                    <SelectContent className="z-[1100]">
+                                        {groupPicker?.groups.map((group) => (
+                                            <SelectItem key={group.id} value={String(group.id)}>
+                                                {group.name?.trim() || `分组 #${group.id}`}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                                <p className="text-[11px] text-muted-foreground">用于创建/绑定「{SUB2API_EMBED_AGENT_KEY_NAME}」密钥（推荐 GPT Plus(特惠分组)，默认 gpt-6.1-sol）。</p>
+                            </div>
                         </div>
                         <div className="mt-5 flex justify-end gap-2">
                             <Button type="button" variant="outline" size="sm" disabled={groupSubmitting} onClick={() => setGroupPicker(null)}>取消</Button>
                             <Button type="button" size="sm" disabled={groupSubmitting} onClick={() => void confirmGroupPick()}>
-                                {groupPicker?.existingKeyId ? "确认绑定并导入" : "确认创建并导入"}
+                                确认并导入
                             </Button>
                         </div>
                     </Dialog.Content>
