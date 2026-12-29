@@ -5,10 +5,33 @@ import type { ReferenceImage } from "@workbench/types/image";
 import { notifyCreateSessionsChanged } from "@workbench/lib/create-sessions-events";
 import type { CreateSession } from "@workbench/services/create/logs";
 
+export type CreateAgentSetItem = {
+    index: number;
+    title: string;
+    prompt: string;
+    ratio?: string;
+    status: "pending" | "generating" | "done" | "failed" | "cancelled";
+    logId?: string;
+    storageKey?: string;
+    error?: string;
+};
+
 export type CreateAgentItem =
-    | { id: string; role: "user"; text: string; createdAt: number }
-    | { id: string; role: "assistant"; text: string; reasoning?: string; status: "running" | "done" | "failed"; usage?: AgentTokenUsage; createdAt: number }
-    | { id: string; role: "tool"; toolName: string; input: unknown; output?: string; status: "running" | "waiting" | "generating" | "done" | "failed" | "rejected"; createdAt: number; logId?: string; references?: ReferenceImage[] }
+    | { id: string; role: "user"; text: string; references?: ReferenceImage[]; createdAt: number }
+    | { id: string; role: "assistant"; text: string; reasoning?: string; reasoningDone?: boolean; reasoningSeconds?: number; status: "running" | "done" | "failed"; usage?: AgentTokenUsage; createdAt: number }
+    | {
+        id: string;
+        role: "tool";
+        toolName: string;
+        input: unknown;
+        output?: string;
+        status: "running" | "waiting" | "generating" | "done" | "failed" | "rejected";
+        createdAt: number;
+        logId?: string;
+        references?: ReferenceImage[];
+        setItems?: CreateAgentSetItem[];
+        anchorStorageKey?: string;
+    }
     | { id: string; role: "notice"; text: string; usage?: AgentTokenUsage; createdAt: number }
     | { id: string; role: "error"; text: string; createdAt: number };
 
@@ -36,7 +59,24 @@ export async function readAgentThreads(signal?: AbortSignal) {
         // 刷新后仍在进行的会话无法恢复，保留已完成内容并标记中断的步骤。
         threads.push({
             ...thread,
-            items: thread.items.map((item) => item.role === "assistant" && item.status === "running" ? { ...item, status: "failed" as const } : item.role === "tool" && (item.status === "running" || item.status === "generating") ? { ...item, status: (item.logId ? "done" : "failed") as "done" | "failed" } : item),
+            items: thread.items.map((item) => {
+                if (item.role === "assistant" && item.status === "running") {
+                    return { ...item, status: "failed" as const };
+                }
+                if (item.role === "tool" && item.setItems?.length && (item.status === "running" || item.status === "generating")) {
+                    const setItems = item.setItems.map((sub) =>
+                        sub.status === "pending" || sub.status === "generating"
+                            ? { ...sub, status: (sub.logId ? "done" : "failed") as "done" | "failed", error: sub.logId ? sub.error : (sub.error || "页面已刷新，生成被中断") }
+                            : sub,
+                    );
+                    const anyLog = setItems.some((sub) => Boolean(sub.logId));
+                    return { ...item, setItems, status: (anyLog ? "done" : "failed") as "done" | "failed" };
+                }
+                if (item.role === "tool" && (item.status === "running" || item.status === "generating")) {
+                    return { ...item, status: (item.logId ? "done" : "failed") as "done" | "failed" };
+                }
+                return item;
+            }),
         });
     });
     signal?.throwIfAborted();

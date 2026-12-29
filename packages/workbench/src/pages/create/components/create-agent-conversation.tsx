@@ -1,22 +1,25 @@
 import type { ReactNode } from "react";
-import { ArrowDownLeft, ArrowUpRight, Brain, Database, Gauge, CheckCircle2, Circle, CircleDot, Sparkles } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Brain, Database, Eye, Gauge, CheckCircle2, Circle, CircleDot, Sparkles } from "lucide-react";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import type { CreateLog } from "@workbench/services/create/logs";
 import type { CreateAgentItem, CreateAgentThread } from "@workbench/services/create/agent-logs";
 import type { AiConfig } from "@workbench/stores/use-config-store";
-import { CreateAgentGenerationCard } from "./create-agent-generation-card";
+import { ImageThumbnail } from "@workbench/components/image-thumbnail";
+import { CreateAgentGenerationCard, CreateAgentImageSetCard } from "./create-agent-generation-card";
 import { readPlanSteps } from "../create-agent-plan";
 import { getAgentUsage } from "@workbench/lib/agent/agent-chat-usage";
 import { CreateEntry, type CreateEntryActions } from "./create-entry";
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
-import { Message, MessageContent, MessageResponse } from "@workbench/components/ai-elements/message";
+import { Message, MessageResponse } from "@workbench/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@workbench/components/ai-elements/reasoning";
 import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "@workbench/components/ai-elements/tool";
 
 const toolLabels: Record<string, string> = {
     generate_image: "生成图片",
-    generate_video: "提交视频",
-    generate_audio: "生成音频",
+    generate_image_set: "生成套图",
+    view_image: "查看图片",
+    memory_save: "保存记忆",
+    memory_delete: "删除记忆",
     list_models: "查询模型",
     search_prompts: "搜索提示词",
     add_asset: "写入资产",
@@ -25,7 +28,7 @@ const toolLabels: Record<string, string> = {
 
 const numberFormat = new Intl.NumberFormat("zh-CN");
 
-export function CreateAgentConversation({ thread, logs, actions, running, agentMode, compacting, contextWindow, config, onConfirmGeneration, onRejectGeneration }: {
+export function CreateAgentConversation({ thread, logs, actions, running, agentMode, compacting, contextWindow, config, onConfirmGeneration, onRejectGeneration, onRetrySetItem }: {
     thread: CreateAgentThread;
     logs: CreateLog[];
     actions: CreateEntryActions;
@@ -36,16 +39,27 @@ export function CreateAgentConversation({ thread, logs, actions, running, agentM
     config: AiConfig;
     onConfirmGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>, overrides: Partial<AiConfig>) => Promise<void>;
     onRejectGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>) => void;
+    onRetrySetItem: (item: Extract<CreateAgentItem, { role: "tool" }>, itemIndex: number) => Promise<void>;
 }) {
-    // 生成结果已经挂在发起它的工具卡片里，不再作为独立记录重复插入时间线。
-    const attached = new Set(thread.items.flatMap((item) => item.role === "tool" && item.logId ? [item.logId] : []));
+    // 生成结果已经挂在发起它的单图或套图工具卡片里，不再作为独立记录重复插入时间线。
+    const attached = new Set(thread.items.flatMap((item) => {
+        if (item.role !== "tool") return [];
+        const ids: string[] = [];
+        if (item.logId) ids.push(item.logId);
+        if (item.setItems?.length) {
+            for (const sub of item.setItems) {
+                if (sub.logId) ids.push(sub.logId);
+            }
+        }
+        return ids;
+    }));
     const timeline = [
         ...thread.items.map((item) => ({ time: item.createdAt, order: 0, item })),
         ...logs.filter((log) => !attached.has(log.id)).map((log) => ({ time: log.createdAt, order: 1, log })),
     ].sort((left, right) => left.time - right.time || left.order - right.order);
     const lastUser = thread.items.findLastIndex((item) => item.role === "user");
     const usage = getAgentUsage(thread.items.slice(Math.max(0, lastUser)).flatMap((item) => item.role === "assistant" && item.usage ? [item.usage] : []));
-    const activeTool = thread.items.findLast((item) => item.role === "tool" && item.status === "running");
+    const activeTool = thread.items.findLast((item) => item.role === "tool" && (item.status === "running" || item.status === "generating"));
     const streaming = thread.items.findLast((item) => item.role === "assistant" && item.status === "running");
     const showStatus = Boolean(compacting) || (running && !activeTool && !(streaming?.role === "assistant" && (streaming.text || streaming.reasoning)));
     // 只在 Agent 真正给出回复、并且本轮没有等待确认或仍在执行的工具时展示本轮汇总。
@@ -58,7 +72,7 @@ export function CreateAgentConversation({ thread, logs, actions, running, agentM
         <div className="flex flex-col gap-5 pb-8">
             {timeline.map((entry) => "log" in entry
                 ? <CreateEntry key={entry.log.id} log={entry.log} actions={actions} />
-                : <AgentItem key={entry.item.id} item={entry.item} logs={logs} config={config} actions={actions} onConfirmGeneration={onConfirmGeneration} onRejectGeneration={onRejectGeneration} />)}
+                : <AgentItem key={entry.item.id} item={entry.item} logs={logs} config={config} actions={actions} onConfirmGeneration={onConfirmGeneration} onRejectGeneration={onRejectGeneration} onRetrySetItem={onRetrySetItem} />)}
             {waiting && !running ? <p role="status" className="text-sm text-muted-foreground">等待你在生成卡片中确认后继续…</p> : null}
             {showStatus ? <AgentStatus label={compacting ? "正在压缩上下文…" : "正在思考…"} /> : null}
             {answered ? <UsageSummary usage={usage} contextTokens={thread.contextTokens} contextWindow={contextWindow} /> : null}
@@ -74,17 +88,41 @@ function AgentStatus({ label }: { label: string }) {
     );
 }
 
-function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectGeneration }: {
+function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectGeneration, onRetrySetItem }: {
     item: CreateAgentItem;
     logs: CreateLog[];
     config: AiConfig;
     actions: CreateEntryActions;
     onConfirmGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>, overrides: Partial<AiConfig>) => Promise<void>;
     onRejectGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>) => void;
+    onRetrySetItem: (item: Extract<CreateAgentItem, { role: "tool" }>, itemIndex: number) => Promise<void>;
 }) {
     if (item.role === "user") {
         return (
-            <div className="flex justify-end">
+            <div className="flex flex-col items-end gap-2">
+                {item.references?.length ? (
+                    <div className="flex max-w-[82%] flex-wrap justify-end gap-2">
+                        {item.references.map((ref, idx) => (
+                            <button
+                                key={ref.id}
+                                type="button"
+                                title={ref.name}
+                                aria-label={`查看参考图 图${idx + 1} ${ref.name}`}
+                                onClick={() => actions.onPreviewReference(ref, item.references)}
+                                className="relative size-16 shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/80 bg-muted shadow-xs transition hover:scale-[1.03] sm:size-20"
+                            >
+                                {ref.storageKey
+                                    ? <ImageThumbnail storageKey={ref.storageKey} alt={ref.name} className="size-full object-cover" />
+                                    : ref.url || ref.dataUrl
+                                        ? <img src={ref.url || ref.dataUrl} alt={ref.name} className="size-full object-cover" />
+                                        : null}
+                                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/55 px-1 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-xs">
+                                    {`图${idx + 1}`}
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
                 <div className="max-w-[82%] rounded-2xl bg-foreground/[0.06] px-4 py-3 text-left text-[14px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
                     {item.text}
                 </div>
@@ -98,12 +136,12 @@ function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectG
             {item.usage ? <UsageLine usage={item.usage} /> : null}
         </div>
     );
-    if (item.role === "tool") return <ToolItem item={item} logs={logs} config={config} actions={actions} onConfirmGeneration={onConfirmGeneration} onRejectGeneration={onRejectGeneration} />;
+    if (item.role === "tool") return <ToolItem item={item} logs={logs} config={config} actions={actions} onConfirmGeneration={onConfirmGeneration} onRejectGeneration={onRejectGeneration} onRetrySetItem={onRetrySetItem} />;
     // 只调用工具、没有文字和思考的步骤不渲染空消息，用量统一累计到本轮汇总。
     if (!item.text && !item.reasoning) return null;
     return (
         <Message from="assistant" className="max-w-full">
-            {item.reasoning ? <Reasoning isStreaming={item.status === "running"}><ReasoningTrigger /><ReasoningContent>{item.reasoning}</ReasoningContent></Reasoning> : null}
+            {item.reasoning ? <Reasoning isStreaming={item.status === "running" && !item.reasoningDone} duration={item.reasoningSeconds}><ReasoningTrigger /><ReasoningContent>{item.reasoning}</ReasoningContent></Reasoning> : null}
             {item.text ? <MessageResponse className="agent-streamdown" isAnimating={item.status === "running"} lineNumbers={false} controls={{ code: { copy: true, download: false }, table: { copy: true, download: false, fullscreen: false } }} translations={{ copyCode: "复制代码", copied: "已复制", copyLink: "复制链接" }}>{item.text}</MessageResponse> : null}
         </Message>
     );
@@ -111,19 +149,35 @@ function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectG
 
 const toolStates = { running: "input-available", generating: "input-available", waiting: "approval-requested", failed: "output-error", rejected: "output-denied", done: "output-available" } as const;
 
-const generationTools = new Set(["generate_image", "generate_video", "generate_audio"]);
-
-function ToolItem({ item, logs, config, actions, onConfirmGeneration, onRejectGeneration }: {
+function ToolItem({ item, logs, config, actions, onConfirmGeneration, onRejectGeneration, onRetrySetItem }: {
     item: Extract<CreateAgentItem, { role: "tool" }>;
     logs: CreateLog[];
     config: AiConfig;
     actions: CreateEntryActions;
     onConfirmGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>, overrides: Partial<AiConfig>) => Promise<void>;
     onRejectGeneration: (item: Extract<CreateAgentItem, { role: "tool" }>) => void;
+    onRetrySetItem: (item: Extract<CreateAgentItem, { role: "tool" }>, itemIndex: number) => Promise<void>;
 }) {
     if (item.toolName === "update_plan" && readPlanSteps(item.input).length) return <PlanItem item={item} />;
     if (item.toolName === "search_prompts") return <PromptSearchItem item={item} />;
-    if (generationTools.has(item.toolName)) return <CreateAgentGenerationCard item={item} config={config} log={logs.find((log) => log.id === item.logId)} actions={actions} onConfirm={(overrides) => onConfirmGeneration(item, overrides)} onReject={() => onRejectGeneration(item)} />;
+    if (item.toolName === "generate_image") {
+        return <CreateAgentGenerationCard item={item} config={config} log={logs.find((log) => log.id === item.logId)} actions={actions} onConfirm={(overrides) => onConfirmGeneration(item, overrides)} onReject={() => onRejectGeneration(item)} />;
+    }
+    if (item.toolName === "generate_image_set") {
+        return <CreateAgentImageSetCard item={item} config={config} logs={logs} actions={actions} onConfirm={(overrides) => onConfirmGeneration(item, overrides)} onReject={() => onRejectGeneration(item)} onRetrySetItem={(idx) => onRetrySetItem(item, idx)} />;
+    }
+    if (item.toolName === "memory_save" || item.toolName === "memory_delete") {
+        return <MemoryToolPill item={item} />;
+    }
+    if (item.toolName === "view_image") {
+        const failed = item.status === "failed";
+        return (
+            <p className={cn("inline-flex w-fit items-center gap-1.5 rounded-full bg-foreground/[0.045] px-2.5 py-1 text-xs", failed ? "text-destructive" : "text-muted-foreground")}>
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{item.status === "running" ? "正在查看参考图画面…" : failed ? "参考图暂时无法查看" : "已查看图片细节"}</span>
+            </p>
+        );
+    }
     return (
         <Tool defaultOpen className="mb-0">
             <ToolHeader type={`tool-${item.toolName}`} state={toolStates[item.status]} title={toolLabels[item.toolName] ?? item.toolName} />
@@ -132,6 +186,38 @@ function ToolItem({ item, logs, config, actions, onConfirmGeneration, onRejectGe
                 <ToolOutput output={item.output} errorText={undefined} />
             </ToolContent>
         </Tool>
+    );
+}
+
+function MemoryToolPill({ item }: { item: Extract<CreateAgentItem, { role: "tool" }> }) {
+    let text = item.toolName === "memory_save" ? "正在保存创作记忆…" : "正在移除创作记忆…";
+    let isError = item.status === "failed";
+    if (item.status !== "running") {
+        const inputContent = item.input && typeof item.input === "object" && "content" in item.input && typeof (item.input as { content?: unknown }).content === "string"
+            ? (item.input as { content: string }).content.trim()
+            : "";
+        try {
+            const parsed = item.output ? JSON.parse(item.output) as { ok?: boolean; updated?: boolean; message?: string; error?: string; memory?: { content?: string } } : null;
+            if (parsed && parsed.ok === false) {
+                isError = true;
+                text = parsed.message || parsed.error || "创作记忆未更新";
+            } else if (item.toolName === "memory_save") {
+                const content = parsed?.memory?.content || inputContent;
+                text = `${parsed?.updated ? "已更新记忆" : "已记住"}${content ? `：${content}` : ""}`;
+            } else {
+                text = "已移除一条创作记忆";
+            }
+        } catch {
+            text = item.toolName === "memory_save"
+                ? `已记住${inputContent ? `：${inputContent}` : ""}`
+                : "已移除一条创作记忆";
+        }
+    }
+    return (
+        <p className={cn("inline-flex max-w-full items-center gap-1.5 rounded-full bg-foreground/[0.045] px-2.5 py-1 text-xs leading-5", isError ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>
+            <Brain className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{text}</span>
+        </p>
     );
 }
 

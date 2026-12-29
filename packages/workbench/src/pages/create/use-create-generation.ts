@@ -27,7 +27,16 @@ type RecordsApi = {
     remove: (ids: string[]) => void;
 };
 
-export type LogOptions = { prompt: string; sessionId: string; references: ReferenceImage[]; onStarted?: () => void; onLog?: (log: CreateLog) => void; overrides?: Partial<AiConfig> };
+export type LogOptions = {
+    prompt: string;
+    sessionId: string;
+    references: ReferenceImage[];
+    onStarted?: () => void;
+    onLog?: (log: CreateLog) => void;
+    overrides?: Partial<AiConfig>;
+    signal?: AbortSignal;
+    silent?: boolean;
+};
 type ImageOutcome = { image: ImageLog["images"][number] } | { error: string };
 const savingVideoResults = new Set<string>();
 
@@ -96,8 +105,13 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         else records.remove([log.id]);
     };
 
-    async function runImageLog(log: ImageLog, submit: ((slotId: string, signal: AbortSignal | undefined) => Promise<string>) | undefined, onStarted?: () => void) {
-        const signal = pageSignal.current.signal;
+    async function runImageLog(
+        log: ImageLog,
+        submit: ((slotId: string, signal: AbortSignal | undefined) => Promise<string>) | undefined,
+        onStarted?: () => void,
+        options?: { signal?: AbortSignal; silent?: boolean },
+    ) {
+        const signal = options?.signal ? AbortSignal.any([pageSignal.current.signal, options.signal]) : pageSignal.current.signal;
         startSession(log.sessionId || "");
         records.upsert(log);
         submittingRecords.add(log.id);
@@ -110,23 +124,23 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 if (!signal.aborted) {
                     const error = "生成记录尚未确认，尚未请求生成。请检查存储后重试。";
                     records.update(log.id, (current) => current.kind === "image" ? { ...current, status: "failed", slots: current.slots.map((slot) => ({ ...slot, error: slot.error || error })) } : current);
-                    toast.error(error, workbenchMessageOptions.error);
+                    if (!options?.silent) toast.error(error, workbenchMessageOptions.error);
                 }
-                return;
+                return null;
             }
             await Promise.allSettled(log.slots.map(async (slot) => {
                 if (slot.error || log.images.some((image) => image.id === slot.id)) return;
                 const started = performance.now();
                 let outcome: ImageOutcome;
                 try {
-                    const observation = log.tasks ? signal : undefined;
+                    const observation = log.tasks || options?.signal ? signal : undefined;
                     observation?.throwIfAborted();
                     const url = submit
                         ? await submit(slot.id, observation)
                         : modelAssetUrl(((await models.tasks!.wait(slot.id, { signal, target: { page: "image", recordId: log.id } })).result as ModelAsset[])[0]);
                     outcome = { image: await prepareImageResult(slot.id, url, started, observation) };
                 } catch (error) {
-                    if (log.tasks && signal.aborted) return;
+                    if ((log.tasks || options?.signal) && signal.aborted) return;
                     const text = error instanceof ModelExecutionError ? error.message : "图片生成未完成，请检查生成设置后重试。";
                     if (log.tasks && error instanceof ModelExecutionError && error.code === "MODEL_UNAVAILABLE") {
                         records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: text }, current.durationMs) : current);
@@ -151,37 +165,39 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                     records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: "生成结果尚未保存，请重新生成。" }, durationMs) : current);
                 }
             }));
-            if (signal.aborted) return;
-            if (!log.tasks) {
-                const stored = await readImageLog(log.id).catch(() => null);
+            const stored = await readImageLog(log.id).catch(() => null);
+            if (!signal.aborted && !log.tasks && !options?.silent) {
                 if (stored?.images.length) toast.success("图片已生成", workbenchMessageOptions.success);
                 else toast.error("图片生成未完成。", workbenchMessageOptions.error);
             }
+            return stored;
         } finally {
             submittingRecords.delete(log.id);
             finishSession(log.sessionId || "");
         }
     }
 
-    async function generateImage(options: LogOptions) {
+    async function generateImage(options: LogOptions): Promise<ImageLog | null> {
         const activeConfig = { ...config, ...options.overrides };
         const model = activeConfig.imageModel || activeConfig.model;
         if (getModelConfigIssue(activeConfig, model)) {
             openConfigDialog(true, "builtin:channels", model);
-            return;
+            return null;
         }
         const count = Math.max(1, Math.min(10, Number(activeConfig.count) || 1));
         const log = buildImageLog(options.prompt, model, activeConfig, options.references, options.sessionId, count);
         options.onLog?.(log);
         if (models.tasks) log.tasks = log.slots.map((slot) => ({ taskId: slot.id }));
-        await runImageLog(log, async (slotId, signal) => {
-            const requestOptions = log.tasks ? { taskId: slotId, signal, target: { page: "image" as const, recordId: log.id } } : undefined;
+        return await runImageLog(log, async (slotId, signal) => {
+            const requestOptions = log.tasks
+                ? { taskId: slotId, signal, target: { page: "image" as const, recordId: log.id } }
+                : signal ? { signal } : undefined;
             const requestConfig = { ...activeConfig, model, count: "1" };
             const images = log.references.length
                 ? await requestEdit(requestConfig, options.prompt, log.references, requestOptions)
                 : await requestGeneration(requestConfig, options.prompt, requestOptions);
             return images[0].dataUrl;
-        }, options.onStarted);
+        }, options.onStarted, { signal: options.signal, silent: options.silent });
     }
 
     async function pollVideoLog(log: VideoLog, justSubmitted = false, immediate?: VideoGenerationResult) {

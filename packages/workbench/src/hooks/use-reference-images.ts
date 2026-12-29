@@ -8,6 +8,8 @@ import { registerMediaAsset } from "@workbench/stores/use-asset-store";
 
 export function useReferenceImages(limit?: number, options?: { registerAssets?: boolean }) {
     const [references, display] = useState<ReferenceImage[]>([]);
+    const [uploading, setUploading] = useState(false);
+    const pendingUploads = useRef(0);
     const current = useRef(references);
     const history = useRef<AbortController | null>(null);
     useEffect(() => () => history.current?.abort(), []);
@@ -18,17 +20,24 @@ export function useReferenceImages(limit?: number, options?: { registerAssets?: 
 
     /** 本地文件写入新键后成为参考图，已有图片沿用原键。 */
     async function saveReferences(inputs: (ReferenceImage | File)[], signal: AbortSignal) {
-        const items = await Promise.all(inputs.map(async (input): Promise<ReferenceImage> => {
-            if (!(input instanceof File)) return input;
-            const { width, height } = await imageBlobDimensions(input, signal);
+        pendingUploads.current += 1;
+        setUploading(true);
+        try {
+            const items = await Promise.all(inputs.map(async (input): Promise<ReferenceImage> => {
+                if (!(input instanceof File)) return input;
+                const { width, height } = await imageBlobDimensions(input, signal);
+                signal.throwIfAborted();
+                const storageKey = await saveImageBlob(input);
+                if (options?.registerAssets) await registerMediaAsset({ kind: "image", storageKey, width, height, bytes: input.size, mimeType: input.type || "image/png", title: input.name, source: "参考图" })
+                    .catch((error) => console.error("[assets] register reference image", error));
+                return { id: nanoid(), name: input.name, type: input.type, storageKey };
+            }));
             signal.throwIfAborted();
-            const storageKey = await saveImageBlob(input);
-            if (options?.registerAssets) await registerMediaAsset({ kind: "image", storageKey, width, height, bytes: input.size, mimeType: input.type || "image/png", title: input.name, source: "参考图" })
-                .catch((error) => console.error("[assets] register reference image", error));
-            return { id: nanoid(), name: input.name, type: input.type, storageKey };
-        }));
-        signal.throwIfAborted();
-        return items;
+            return items;
+        } finally {
+            pendingUploads.current = Math.max(0, pendingUploads.current - 1);
+            if (pendingUploads.current === 0) setUploading(false);
+        }
     }
 
     function readReference(item: ReferenceImage, signal: AbortSignal) {
@@ -91,5 +100,5 @@ export function useReferenceImages(limit?: number, options?: { registerAssets?: 
             if (!signal.aborted) toast.success(options?.registerAssets ? `已读取 ${count} 张参考图，可在「我的资产 / 默认素材」查看` : `已读取 ${count} 张参考图`, workbenchMessageOptions.success);
         } catch (error) { if (!signal.aborted) toast.error("剪切板图片未能添加，请确认可以读取并保存文件。", workbenchMessageOptions.error); }
     }
-    return { references, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference };
+    return { references, uploading, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference };
 }

@@ -42,9 +42,8 @@ export default function HomePage() {
     const projects = useCanvasStore((state) => state.projects);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const [mode, setMode] = useState<HomeMode>("create");
-    const [type, setType] = useState<CreateMode>("image");
+    const [type, setType] = useState<CreateMode>("agent");
     const [prompt, setPrompt] = useState("");
-    const [preparing, setPreparing] = useState(false);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const { query: promptsQuery, items: prompts } = usePromptList({ keyword: "", tags: [], category: ALL_PROMPTS_OPTION });
@@ -52,7 +51,7 @@ export default function HomePage() {
     const copyText = useCopyText();
     const pageSignal = useRef(new AbortController());
     const pageAbort = () => pageSignal.current.signal;
-    const { references, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
+    const { references, uploading, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
     const { preview, open: openPreview } = useGroupedImagePreview();
     useReferencePaste((files) => void addReferenceFiles(files, pageAbort()), () => void pasteReferenceImages(pageAbort()));
 
@@ -71,29 +70,16 @@ export default function HomePage() {
         if (promptsQuery.hasNextPage && !promptsQuery.isFetchingNextPage && target.scrollTop + target.clientHeight >= target.scrollHeight - MATERIALS_LOAD_AHEAD) void promptsQuery.fetchNextPage();
     };
 
-    const startCreate = async () => {
+    const startCreate = () => {
         const text = prompt.trim();
-        if (!text || preparing) return;
-        setPreparing(true);
-        try {
-            const files = [];
-            for (const item of references) {
-                const blob = await readReference(item, pageAbort());
-                files.push(new File([blob], item.name, { type: item.type || "image/png" }));
-            }
-            stageCreateDraft({ type, files });
-            navigate(`/create?prompt=${encodeURIComponent(text)}&type=${type}&run=1`);
-        } catch (error) {
-            console.error("[home] prepare create", error);
-            if (!pageAbort().aborted) toast.error("参考图暂时无法带入创作页，请重试。", workbenchMessageOptions.error);
-        } finally {
-            if (!pageAbort().aborted) setPreparing(false);
-        }
+        if (!text || uploading) return;
+        stageCreateDraft({ type, references });
+        navigate(`/create?prompt=${encodeURIComponent(text)}&type=${type}&run=1`);
     };
 
     const insertPickedAsset = async (payload: CanvasAssetInput) => {
         if (payload.kind === "text") setPrompt(payload.content);
-        else if (payload.kind === "image") await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
+        else if (payload.kind === "image") await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType || "image/png", dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
         else toast.warning("首页只能使用文本或图片资产。", workbenchMessageOptions.warning);
     };
     const savePromptAsset = async (item: Prompt) => {
@@ -131,10 +117,10 @@ export default function HomePage() {
                     prompt={prompt}
                     onPromptChange={setPrompt}
                     references={references}
-                    running={preparing}
+                    running={uploading}
                     config={config}
                     updateConfig={updateConfig}
-                    onGenerate={() => void startCreate()}
+                    onGenerate={startCreate}
                     onAddFiles={(files) => void addReferenceFiles(files, pageAbort())}
                     onRemoveReference={(id) => setReferences((items) => items.filter((item) => item.id !== id))}
                     onReorderReferences={setReferences}

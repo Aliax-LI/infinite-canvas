@@ -22,17 +22,16 @@ import { useCreateGeneration } from "./use-create-generation";
 import { isRuntimeOptionKey, type RuntimeOptions } from "./create-runtime-config";
 import { GenerationRecordDeletion, readGenerationRecords } from "@workbench/services/generation-records";
 import { network } from "@workbench/services/network/runtime";
-import { storage } from "@workbench/services/storage/runtime";
 import { readImageBlob } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { saveGeneratedAsset } from "@workbench/stores/use-asset-store";
 import { findGroupModel, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
-import { takeCreateDraft } from "@workbench/services/create/draft";
+import { takeCreateDraft, type PendingCreateDraft } from "@workbench/services/create/draft";
 import type { ReferenceImage } from "@workbench/types/image";
 import { greeting } from "@workbench/lib/greeting";
 import { createSessionId, createSessions, mergeSessions, sessionIdOf, sessionLogs, type AudioLog, type CreateKind, type CreateLog, type CreateMode, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
-import { agentSession, type CreateAgentItem } from "@workbench/services/create/agent-logs";
+import { agentSession } from "@workbench/services/create/agent-logs";
 import { useCreateAgent } from "./use-create-agent";
 import { CreateAgentConversation } from "./components/create-agent-conversation";
 import { CreateComposer } from "./components/create-composer";
@@ -57,7 +56,7 @@ export default function CreatePage() {
     const [activeSessionId, setActiveSessionId] = useState<string>(() => createSessionId());
     const [type, setType] = useState<CreateMode>(() => {
         const requested = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("type") : null;
-        return requested === "agent" || requested === "video" || requested === "audio" ? requested : "image";
+        return requested === "image" || requested === "video" || requested === "audio" ? requested : "agent";
     });
     const [prompt, setPrompt] = useState("");
     const [loaded, setLoaded] = useState(false);
@@ -66,7 +65,8 @@ export default function CreatePage() {
     const promptParam = searchParams.get("prompt");
     const runParam = searchParams.get("run");
     const appliedPrompt = useRef<string | null>(null);
-    const [referenceFilesReady, setReferenceFilesReady] = useState(true);
+    const consumedDraftRef = useRef<PendingCreateDraft | null>(null);
+    const [draftReady, setDraftReady] = useState(false);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [historyOpen, setHistoryOpen] = useState(false);
@@ -75,10 +75,11 @@ export default function CreatePage() {
     const [showScrollDown, setShowScrollDown] = useState(false);
     const [detailState, setDetailState] = useState<{ slides: DetailSlide[]; index: number } | null>(null);
     const feed = useRef<HTMLDivElement>(null);
+    const stickToBottomRef = useRef(true);
     const touched = useRef(false);
     const pageSignal = useRef(new AbortController());
     const pageAbort = () => pageSignal.current.signal;
-    const { references, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
+    const { references, uploading: uploadingReferences, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
     const { preview, open: openPreview } = useGroupedImagePreview();
     const copyText = useCopyText();
     const { items: showcasePrompts, query: showcaseQuery } = usePromptList({ keyword: "", tags: [], category: ALL_PROMPTS_OPTION });
@@ -101,7 +102,7 @@ export default function CreatePage() {
         else updateConfig(key, value);
     }, [updateConfig]);
     const generation = useCreateGeneration({ upsert, update, remove }, pageSignal, generationConfig);
-    const agent = useCreateAgent({ config: generationConfig, openConfigDialog });
+    const agent = useCreateAgent({ config: generationConfig, logs, generateImage: generation.generateImage, openConfigDialog });
     const agentThread = agent.threads.find((thread) => thread.id === activeSessionId);
     const sessions = useMemo(() => mergeSessions(createSessions(logs), agent.threads.map(agentSession)), [logs, agent.threads]);
     const entries = useMemo(() => sessionLogs(logs, activeSessionId), [logs, activeSessionId]);
@@ -124,17 +125,16 @@ export default function CreatePage() {
     }, []);
 
     useEffect(() => {
-        const pending = takeCreateDraft();
-        if (!pending) return;
-        if (pending.type) setType(pending.type);
-        if (!pending.files.length) return;
-        setReferenceFilesReady(false);
-        void addReferenceFiles(pending.files, pageAbort()).finally(() => {
-            if (!pageAbort().aborted) setReferenceFilesReady(true);
-        });
-        // 首页带入的参考图只消费一次。
+        const pending = consumedDraftRef.current ?? takeCreateDraft() ?? null;
+        consumedDraftRef.current = pending;
+        if (pending) {
+            if (pending.type) setType(pending.type);
+            if (pending.references.length) setReferences(pending.references);
+        }
+        setDraftReady(true);
+        // 首页带入的参考图兼容 StrictMode 双次挂载，避免被首次卸载清空。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [setReferences]);
 
     useEffect(() => {
         if (!loaded) return;
@@ -144,18 +144,22 @@ export default function CreatePage() {
     const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
         const el = feed.current;
         if (!el) return;
+        stickToBottomRef.current = true;
         el.scrollTo({ top: el.scrollHeight, behavior });
     }, []);
 
     const handleFeedScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
         const el = event.currentTarget;
-        setShowScrollDown(el.scrollHeight - el.scrollTop - el.clientHeight > 180);
+        const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+        stickToBottomRef.current = distance <= 120;
+        setShowScrollDown(distance > 180);
     }, []);
 
     useEffect(() => {
-        const frame = window.requestAnimationFrame(() => scrollToBottom("smooth"));
+        if (!stickToBottomRef.current) return;
+        const frame = window.requestAnimationFrame(() => scrollToBottom(running ? "auto" : "smooth"));
         return () => window.cancelAnimationFrame(frame);
-    }, [entries.length, agentThread?.updatedAt, scrollToBottom]);
+    }, [entries.length, agentThread?.updatedAt, running, scrollToBottom]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -232,65 +236,6 @@ export default function CreatePage() {
         else await generation.generateAudio(options);
     };
 
-    const confirmAgentGeneration = async (item: Extract<CreateAgentItem, { role: "tool" }>, overrides: Partial<AiConfig>) => {
-        if (!agentThread) return;
-        const input = item.input && typeof item.input === "object" && "prompt" in item.input ? (item.input as { prompt?: unknown }).prompt : "";
-        const text = typeof input === "string" ? input.trim() : "";
-        if (!text) return;
-        const kind = item.toolName === "generate_video" ? "video" : item.toolName === "generate_audio" ? "audio" : "image";
-        touched.current = true;
-        const patch = (updater: (current: Extract<CreateAgentItem, { role: "tool" }>) => Extract<CreateAgentItem, { role: "tool" }>) => agent.patchItem(agentThread.id, item.id, (current) => current.role === "tool" ? updater(current) : current);
-        patch((current) => ({ ...current, status: "generating" }));
-        let logId: string | undefined;
-        const options = {
-            prompt: text, sessionId: agentThread.id, references: item.references ?? [], overrides,
-            onLog: (log: CreateLog) => { logId = log.id; patch((current) => ({ ...current, logId: log.id })); },
-        };
-        try {
-            if (kind === "image") await generation.generateImage(options);
-            else if (kind === "video") await generation.generateVideo(options);
-            else await generation.generateAudio(options);
-            if (!logId) {
-                patch((current) => ({ ...current, status: "waiting" }));
-                return;
-            }
-            const stored = pageSignal.current.signal.aborted ? null : kind === "image" ? await storage.imageRecords.getItem<ImageLog>(logId)
-                : kind === "video" ? await storage.videoRecords.getItem<VideoLog>(logId)
-                    : await storage.audioRecords.getItem<AudioLog>(logId);
-            const image = kind === "image" ? (stored as ImageLog | null)?.images?.[0] : undefined;
-            const label = kind === "image" ? "图片" : kind === "video" ? "视频" : "音频";
-            const imageLog = stored as ImageLog | null;
-            const videoLog = stored as VideoLog | null;
-            const audioLog = stored as AudioLog | null;
-            const completed = kind === "image" ? Boolean(imageLog?.images.length) : kind === "video" ? Boolean(videoLog?.video) : Boolean(audioLog?.audio);
-            const failureMessage = kind === "image"
-                ? imageLog?.slots.flatMap((slot) => slot.error ? [slot.error] : [])[0]
-                : kind === "video" ? videoLog?.error : audioLog?.error;
-            const failed = kind === "image" ? imageLog?.status === "failed" || (Boolean(failureMessage) && !imageLog?.images.length) : videoLog?.status === "failed" || audioLog?.status === "failed";
-            // 先把卡片状态落盘，再启动续跑；续跑会以当前会话为快照，晚到的状态更新会被旧快照覆盖。
-            patch((current) => ({ ...current, status: "done" }));
-            if (!pageSignal.current.signal.aborted && (completed || failed)) {
-                const references = completed && image ? [{ id: image.id, name: "生成结果.png", type: image.mimeType, storageKey: image.storageKey, ...(image.storageKey ? {} : { dataUrl: image.dataUrl }) }] : item.references ?? [];
-                const note = completed
-                    ? `用户已确认并完成了这次${label}生成，结果已写入创作记录${image ? "，生成结果已作为参考图带入" : ""}。请继续执行规划中的后续步骤；需要继续生成时直接创建新的待确认卡片。`
-                    : `用户确认了这次${label}生成，但生成失败了${failureMessage ? `：${failureMessage}` : ""}。请向用户说明原因并给出可执行的下一步（调整参数、更换模型或重试）；需要重试时重新创建待确认卡片，不要声称已经生成。`;
-                void agent.continueGeneration(agentThread.id, note, { references });
-            }
-        } catch (error) {
-            console.error("[create-agent] confirm generation", error);
-            patch((current) => ({ ...current, status: logId ? "done" : "failed" }));
-        }
-    };
-
-    const rejectAgentGeneration = (item: Extract<CreateAgentItem, { role: "tool" }>) => {
-        if (!agentThread) return;
-        const patch = (updater: (current: Extract<CreateAgentItem, { role: "tool" }>) => Extract<CreateAgentItem, { role: "tool" }>) => agent.patchItem(agentThread.id, item.id, (current) => current.role === "tool" ? updater(current) : current);
-        const note = "用户拒绝了这个生成卡片，没有生成任何内容。请根据用户意图调整提示词、参数或方式；需要时可以重新创建待确认卡片，或先询问用户。";
-        // 先写入拒绝状态，避免续跑用旧快照把卡片覆盖回待确认。
-        patch((current) => ({ ...current, status: "rejected" }));
-        void agent.continueGeneration(agentThread.id, note, { references: item.references ?? [] });
-    };
-
     // 发送成功后输入框整体清空；本次生成使用清空前的参考图。
     const clearComposer = () => {
         setPrompt("");
@@ -298,7 +243,8 @@ export default function CreatePage() {
     };
 
     const generate = () => {
-        if (!prompt || running) return;
+        if (!prompt || running || uploadingReferences) return;
+        stickToBottomRef.current = true;
         if (type === "agent") {
             touched.current = true;
             const text = prompt;
@@ -312,7 +258,7 @@ export default function CreatePage() {
 
     const autoRun = useRef(false);
     useEffect(() => {
-        if (!runParam || autoRun.current || !loaded || !agent.ready || !prompt || !referenceFilesReady) return;
+        if (!runParam || autoRun.current || !draftReady || uploadingReferences || !loaded || !agent.ready || !prompt) return;
         autoRun.current = true;
         const next = new URLSearchParams(searchParams);
         next.delete("run");
@@ -320,7 +266,7 @@ export default function CreatePage() {
         generate();
         // 首页发送后直接提交，只执行一次。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [runParam, loaded, agent.ready, prompt, referenceFilesReady]);
+    }, [runParam, draftReady, uploadingReferences, loaded, agent.ready, prompt]);
 
     const saveImage = async (log: ImageLog, image: StoredOutputImage) => {
         try {
@@ -392,7 +338,7 @@ export default function CreatePage() {
 
     const insertPickedAsset = async (payload: CanvasAssetInput) => {
         if (payload.kind === "text") setPrompt(payload.content);
-        else if (payload.kind === "image") await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
+        else if (payload.kind === "image") await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType || "image/png", dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
         else toast.warning("创作页只能使用文本或图片资产。", workbenchMessageOptions.warning);
     };
 
@@ -493,7 +439,7 @@ export default function CreatePage() {
         prompt,
         onPromptChange: setPrompt,
         references,
-        running,
+        running: running || uploadingReferences,
         config: generationConfig,
         updateConfig: updateCreateConfig,
         onGenerate: generate,
@@ -640,7 +586,25 @@ export default function CreatePage() {
                     <div ref={feed} onScroll={handleFeedScroll} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pb-52 pt-14 sm:px-6 lg:px-10">
                         <div className="mx-auto w-full max-w-[920px]">
                             {agentThread ? (
-                                <CreateAgentConversation thread={agentThread} logs={entries} actions={actions} running={agentRunning} agentMode={type === "agent"} compacting={agent.compacting} contextWindow={contextWindow} config={generationConfig} onConfirmGeneration={confirmAgentGeneration} onRejectGeneration={rejectAgentGeneration} />
+                                <CreateAgentConversation
+                                    thread={agentThread}
+                                    logs={entries}
+                                    actions={actions}
+                                    running={agentRunning}
+                                    agentMode={type === "agent"}
+                                    compacting={agent.compacting}
+                                    contextWindow={contextWindow}
+                                    config={generationConfig}
+                                    onConfirmGeneration={(item, overrides) => {
+                                        touched.current = true;
+                                        return agent.confirmGeneration(agentThread.id, item, overrides);
+                                    }}
+                                    onRejectGeneration={(item) => agent.rejectGeneration(agentThread.id, item)}
+                                    onRetrySetItem={(item, idx) => {
+                                        touched.current = true;
+                                        return agent.retrySetItem(agentThread.id, item, idx);
+                                    }}
+                                />
                             ) : visibleEntries.length === 0 ? (
                                 <p className="py-16 text-center text-xs text-muted-foreground">没有匹配的记录</p>
                             ) : (
@@ -665,7 +629,7 @@ export default function CreatePage() {
                     </div>
 
                     {showScrollDown && (
-                        <div className="pointer-events-none absolute inset-x-0 bottom-36 z-20 flex justify-center sm:bottom-40">
+                        <div className="pointer-events-none absolute inset-x-0 bottom-48 z-20 flex justify-center sm:bottom-52">
                             <button
                                 type="button"
                                 onClick={() => scrollToBottom("smooth")}
