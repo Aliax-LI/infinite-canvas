@@ -20,13 +20,20 @@ export function initializeNetwork(adapter: NetworkAdapter) {
     network = adapter;
 }
 
+export const PROXY_FALLBACK_MAX_ELAPSED_MS = 15_000;
+
 /** 优先按当前入口默认路径发起请求；浏览器直连被跨域/网络拦截时自动回退一次同源代理。 */
 export async function networkFetch(url: string, init?: RequestInit, mode?: "sync"): Promise<Response> {
     const primary = network.url(url, mode);
+    const startedAt = Date.now();
     try {
         return await fetch(primary, init);
     } catch (error) {
         if (init?.signal?.aborted || mode === "sync") throw error;
+        const method = (init?.method || "GET").toUpperCase();
+        const isReadMethod = method === "GET" || method === "HEAD";
+        // 非幂等请求直连已耗时超过阈值说明已到达网关，失败多为上游首包超时断连，避免经同源代理再重发一次。
+        if (!isReadMethod && Date.now() - startedAt >= PROXY_FALLBACK_MAX_ELAPSED_MS) throw error;
         const fallback = network.fallbackUrl?.(url);
         if (!fallback || fallback === primary) throw error;
         const response = await fetch(fallback, init);

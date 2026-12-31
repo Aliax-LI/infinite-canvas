@@ -14,6 +14,19 @@ import { isChatImageKey } from "@infinite-canvas/shared/chat";
 import type { RunPluginArgs } from "./model-plugin";
 import { compactAgentContext } from "./agent-context";
 import { getImageBlob } from "@workbench/services/image-storage";
+import { createImageThumbnail } from "@workbench/lib/image-thumbnail";
+
+const AGENT_VISION_MAX_EDGE = 1536;
+
+async function compressVisionBlob(blob: Blob): Promise<Blob> {
+    if (!blob.type.startsWith("image/") || blob.type === "image/svg+xml") return blob;
+    try {
+        const compressed = await createImageThumbnail(blob, AGENT_VISION_MAX_EDGE);
+        return compressed && compressed.size < blob.size ? compressed : blob;
+    } catch {
+        return blob;
+    }
+}
 
 export type TextAgentSettings = Pick<ConstructorParameters<typeof ToolLoopAgent>[0], "providerOptions" | "maxOutputTokens">;
 
@@ -107,6 +120,7 @@ const textAgentErrorMessages: Record<string, string> = {
     TEXT_CONFIG_MISSING: "请先在渠道设置中选择可用的文本模型。",
     TEXT_PROXY_FAILED: "使用本地代理的请求未能完成，请确认代理已启动，并在设置的「本地代理」中测试连接。",
     TEXT_NETWORK_FAILED: "无法连接所选渠道，请检查网络与渠道地址；如果服务不允许网页直接访问，可在设置中配置本地代理后重试。",
+    TEXT_UPSTREAM_TIMEOUT: "模型响应超时或连接已断开（上游首包超过网关等待时间），请重试或切换响应更快的助手模型。",
     TEXT_REASONING_UNSUPPORTED: "当前模型的调用方式不支持所选思考强度，请选择自动或其他档位。",
     CHAT_REFERENCE_MISSING: "参考图暂时无法读取，请重新添加图片后发送。",
     CHAT_COMPACTION_FAILED: "上下文压缩没有完成，本次运行已停止。可稍后重试，或新建对话继续。",
@@ -185,14 +199,24 @@ export async function runTextAgent(protocol: TextAgentProtocol, args: RunPluginA
         experimental_download: async (requests) => Promise.all(requests.map(async ({ url, isUrlSupportedByModel }) => {
             signal?.throwIfAborted();
             if (isChatImageKey(url.href)) {
-                const blob = await getImageBlob(url.href);
-                if (!blob) throw new Error("CHAT_REFERENCE_MISSING");
-                return { data: new Uint8Array(await blob.arrayBuffer()), mediaType: blob.type };
+                const rawBlob = await getImageBlob(url.href);
+                if (!rawBlob) throw new Error("CHAT_REFERENCE_MISSING");
+                const blob = await compressVisionBlob(rawBlob);
+                signal?.throwIfAborted();
+                return { data: new Uint8Array(await blob.arrayBuffer()), mediaType: blob.type || rawBlob.type };
             }
             if (isUrlSupportedByModel) return null;
             const response = await networkFetch(url.href, { signal });
             if (!response.ok) throw new Error("CHAT_REFERENCE_MISSING");
-            return { data: new Uint8Array(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? undefined };
+            const contentType = response.headers.get("content-type") ?? undefined;
+            const buffer = await response.arrayBuffer();
+            if (contentType?.startsWith("image/")) {
+                const rawBlob = new Blob([buffer], { type: contentType });
+                const blob = await compressVisionBlob(rawBlob);
+                signal?.throwIfAborted();
+                return { data: new Uint8Array(await blob.arrayBuffer()), mediaType: blob.type || contentType };
+            }
+            return { data: new Uint8Array(buffer), mediaType: contentType };
         })),
         providerOptions: settings.providerOptions,
     });

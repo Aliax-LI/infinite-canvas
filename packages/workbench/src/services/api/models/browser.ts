@@ -1,4 +1,4 @@
-import { network, networkFetch } from "@workbench/services/network/runtime";
+import { network, networkFetch, PROXY_FALLBACK_MAX_ELAPSED_MS } from "@workbench/services/network/runtime";
 import { executeModel } from "@infinite-canvas/model-runtime/execute";
 import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
@@ -47,9 +47,11 @@ export function createBrowserModels(): ModelAdapter {
     return observeModels({
         async fetchText(config, protocol, url, init) {
             const target = network.url(url);
+            const startedAt = Date.now();
             try { return await networkFetch(url, init); }
             catch (error) {
                 if (init?.signal?.aborted) throw error;
+                if (Date.now() - startedAt >= PROXY_FALLBACK_MAX_ELAPSED_MS) throw new Error("TEXT_UPSTREAM_TIMEOUT", { cause: error });
                 throw new Error(target === url ? "TEXT_NETWORK_FAILED" : "TEXT_PROXY_FAILED", { cause: error });
             }
         },
