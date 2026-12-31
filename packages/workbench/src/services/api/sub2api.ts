@@ -258,40 +258,24 @@ export function resolveSub2ApiRoleGroupIds(params: {
     existingAgentKey?: Sub2ApiKeyRecord;
 }) {
     const { groups, url, existingImageKey, existingAgentKey } = params;
-    const validGroupId = (id?: number | null) => {
+    const validUrlGroupId = (id?: number | null) => {
         if (id == null || !Number.isFinite(id) || id <= 0) return undefined;
         if (groups.length === 0 || groups.some((group) => group.id === id)) return id;
         return undefined;
     };
-    const preferredImageId = groups.find((group) => normalizeGroupName(group.name) === "gpt生图")?.id
-        ?? groups.find((group) => isPreferredImageGroupName(group.name))?.id;
-    const preferredAgentId = groups.find((group) => normalizeGroupName(group.name).includes("gptplus(特惠分组)"))?.id
-        ?? groups.find((group) => isPreferredAgentGroupName(group.name))?.id;
-
-    const existingImageId = existingImageKey && sub2ApiKeyHasGroup(existingImageKey)
-        ? validGroupId(existingImageKey.group_id ?? existingImageKey.group?.id)
-        : undefined;
-    const existingAgentId = existingAgentKey && sub2ApiKeyHasGroup(existingAgentKey)
-        ? validGroupId(existingAgentKey.group_id ?? existingAgentKey.group?.id)
-        : undefined;
-    const existingImageGroup = existingImageId != null
-        ? (groups.find((group) => group.id === existingImageId) ?? existingImageKey?.group)
-        : undefined;
-    const existingAgentGroup = existingAgentId != null
-        ? (groups.find((group) => group.id === existingAgentId) ?? existingAgentKey?.group)
-        : undefined;
+    const existingKeyGroupId = (record?: Sub2ApiKeyRecord) => {
+        if (!record || !sub2ApiKeyHasGroup(record)) return undefined;
+        const id = record.group_id ?? record.group?.id;
+        return id != null && Number.isFinite(id) && id > 0 ? id : undefined;
+    };
 
     return {
-        imageGroupId: validGroupId(url?.imageGroupId)
-            ?? preferredImageId
-            ?? (existingImageGroup && IMAGE_GROUP_PATTERN.test(existingImageGroup.name ?? "") ? existingImageId : undefined)
-            ?? matchSub2ApiImageGroupId(groups)
-            ?? existingImageId,
-        agentGroupId: validGroupId(url?.agentGroupId)
-            ?? preferredAgentId
-            ?? (existingAgentGroup && isPreferredAgentGroupName(existingAgentGroup.name) ? existingAgentId : undefined)
-            ?? matchSub2ApiAgentGroupId(groups)
-            ?? existingAgentId,
+        imageGroupId: validUrlGroupId(url?.imageGroupId)
+            ?? existingKeyGroupId(existingImageKey)
+            ?? matchSub2ApiImageGroupId(groups),
+        agentGroupId: validUrlGroupId(url?.agentGroupId)
+            ?? existingKeyGroupId(existingAgentKey)
+            ?? matchSub2ApiAgentGroupId(groups),
     };
 }
 

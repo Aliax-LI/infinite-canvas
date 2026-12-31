@@ -341,8 +341,11 @@ export function findImportedSub2ApiKeys(baseUrl: string) {
     if (!normalized) return {};
     const channel = useConfigStore.getState().config.channels.find((item) => normalizeChannelBaseUrl(item.baseUrl) === normalized);
     if (!channel) return {};
-    const imageGroup = channel.groups.find((group) => /生图|image|img/i.test(group.name)) ?? channel.groups[0];
-    const agentGroup = channel.groups.find((group) => /ai\s*助手|gpt\s*plus|特惠|agent/i.test(group.name))
+    const imageGroup = (channel.groups[0]?.apiKey.trim() ? channel.groups[0] : undefined)
+        ?? channel.groups.find((group) => /生图|image|img/i.test(group.name))
+        ?? channel.groups[0];
+    const agentGroup = (channel.groups[1] && channel.groups[1] !== imageGroup && channel.groups[1].apiKey.trim() ? channel.groups[1] : undefined)
+        ?? channel.groups.find((group) => group !== imageGroup && /ai\s*助手|gpt\s*plus|特惠|agent/i.test(group.name))
         ?? channel.groups.find((group) => group !== imageGroup)
         ?? channel.groups[1];
     return {
@@ -381,8 +384,8 @@ export async function importSub2ApiChannel(input: {
     ) => {
         const trimmedKey = apiKey.trim();
         const matchNames = new Set([displayName, ...aliasNames].map(normalizeGroupLabel).filter(Boolean));
-        const reused = channel.groups.find((item) => !usedIds.has(item.id) && matchNames.has(normalizeGroupLabel(item.name)))
-            ?? channel.groups.find((item) => !usedIds.has(item.id) && item.apiKey.trim() === trimmedKey)
+        const reused = (trimmedKey ? channel.groups.find((item) => !usedIds.has(item.id) && item.apiKey.trim() === trimmedKey) : undefined)
+            ?? channel.groups.find((item) => !usedIds.has(item.id) && matchNames.has(normalizeGroupLabel(item.name)))
             ?? (channel.groups.length === 1 && !usedIds.has(channel.groups[0].id) && !channel.groups[0].apiKey.trim() ? channel.groups[0] : undefined);
         if (reused) usedIds.add(reused.id);
         const baseGroup = reused ?? createModelGroup({ name: displayName, apiKey: trimmedKey, hasApiKey: Boolean(trimmedKey) });
@@ -455,18 +458,32 @@ export async function importSub2ApiChannel(input: {
     const preservedGroups = channel.groups.filter((item) => !usedGroupIds.has(item.id));
     const nextChannel = { ...channel, groups: [imageGroup, agentGroup, ...preservedGroups] };
 
+    const prevConfig = useConfigStore.getState().config;
     const hasAnyKey = Boolean(input.imageGroup.apiKey.trim() || input.agentGroup.apiKey.trim());
     const withoutPlaceholder = hasAnyKey ? current.filter((item) => item === existing || !isUnconfiguredDefaultChannel(item)) : current;
     const nextChannels = existing ? withoutPlaceholder.map((item) => (item === existing ? nextChannel : item)) : [...withoutPlaceholder, nextChannel];
     await updateChannels(nextChannels);
 
-    const imageModel = pickPreferredGroupModel(imageGroup, "image", defaults.image, "gpt-image-2")
+    const keepExistingSelection = (selected: string, capability: ModelCapability, groups: ModelGroup[]) => {
+        const decoded = decodeGroupModel(selected);
+        if (!decoded) return "";
+        const group = groups.find((item) => item.id === decoded.groupId);
+        if (!group) return "";
+        return group.models.some((item) => item.name === decoded.model && item.capability === capability) ? selected : "";
+    };
+    const roleGroups = [imageGroup, agentGroup];
+
+    const imageModel = (!defaults.image?.trim() && keepExistingSelection(prevConfig.imageModel, "image", roleGroups))
+        || pickPreferredGroupModel(imageGroup, "image", defaults.image, "gpt-image-2")
         || pickPreferredGroupModel(agentGroup, "image", defaults.image, "gpt-image-2");
-    const textModel = pickPreferredGroupModel(agentGroup, "text", defaults.text, "gpt-6.1-sol")
+    const textModel = (!defaults.text?.trim() && keepExistingSelection(prevConfig.textModel, "text", roleGroups))
+        || pickPreferredGroupModel(agentGroup, "text", defaults.text, "gpt-6.1-sol")
         || pickPreferredGroupModel(imageGroup, "text", defaults.text, "gpt-6.1-sol");
-    const videoModel = pickPreferredGroupModel(imageGroup, "video", defaults.video)
+    const videoModel = (!defaults.video?.trim() && keepExistingSelection(prevConfig.videoModel, "video", roleGroups))
+        || pickPreferredGroupModel(imageGroup, "video", defaults.video)
         || pickPreferredGroupModel(agentGroup, "video", defaults.video);
-    const audioModel = pickPreferredGroupModel(imageGroup, "audio", defaults.audio)
+    const audioModel = (!defaults.audio?.trim() && keepExistingSelection(prevConfig.audioModel, "audio", roleGroups))
+        || pickPreferredGroupModel(imageGroup, "audio", defaults.audio)
         || pickPreferredGroupModel(agentGroup, "audio", defaults.audio);
 
     useConfigStore.setState((state) => ({
