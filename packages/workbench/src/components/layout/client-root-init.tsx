@@ -18,6 +18,7 @@ import {
     provisionSub2ApiRoleKey,
     resolveSub2ApiRoleGroupIds,
     suggestSub2ApiRoleGroupIds,
+    withSub2ApiProvisionLock,
     type Sub2ApiEmbedDefaults,
     type Sub2ApiGroup,
     type Sub2ApiKeyRecord,
@@ -47,6 +48,8 @@ function stripSearchParams(keys: string[]) {
     for (const key of keys) current.delete(key);
     window.history.replaceState(null, "", `${window.location.pathname}${current.size ? `?${current}` : ""}${window.location.hash}`);
 }
+
+let handledEmbedBootSignature = "";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
     const initialSearchRef = useRef<string | null>(null);
@@ -122,51 +125,54 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     ) => {
         const loadingId = toast.loading("正在导入 Sub2API 生图与 AI 助手渠道…");
         try {
-            const [groups, existing] = await Promise.all([
-                listSub2ApiGroups(srcHost, sessionToken).catch(() => [] as Sub2ApiGroup[]),
-                findSub2ApiEmbedKeys(srcHost, sessionToken),
-            ]);
-            const { imageGroupId: resolvedImageGroupId, agentGroupId: resolvedAgentGroupId } = resolveSub2ApiRoleGroupIds({
-                groups,
-                url: urlGroups,
-                existingImageKey: existing.imageKey,
-                existingAgentKey: existing.agentKey,
+            await withSub2ApiProvisionLock(srcHost, async () => {
+                const localKeys = findImportedSub2ApiKeys(srcHost);
+                const [groups, existing] = await Promise.all([
+                    listSub2ApiGroups(srcHost, sessionToken).catch(() => [] as Sub2ApiGroup[]),
+                    findSub2ApiEmbedKeys(srcHost, sessionToken, localKeys),
+                ]);
+                const { imageGroupId: resolvedImageGroupId, agentGroupId: resolvedAgentGroupId } = resolveSub2ApiRoleGroupIds({
+                    groups,
+                    url: urlGroups,
+                    existingImageKey: existing.imageKey,
+                    existingAgentKey: existing.agentKey,
+                });
+
+                if (resolvedImageGroupId != null && resolvedAgentGroupId != null) {
+                    await provisionAndImportSub2Api({
+                        srcHost,
+                        sessionToken,
+                        defaults,
+                        groups,
+                        imageGroupId: resolvedImageGroupId,
+                        agentGroupId: resolvedAgentGroupId,
+                        existingImageKey: existing.imageKey,
+                        existingAgentKey: existing.agentKey,
+                    });
+                    return;
+                }
+
+                if (groups.length >= 1) {
+                    const suggested = suggestSub2ApiRoleGroupIds(groups, {
+                        imageGroupId: resolvedImageGroupId,
+                        agentGroupId: resolvedAgentGroupId,
+                    });
+                    toast.dismiss(loadingId);
+                    setGroupPicker({
+                        srcHost,
+                        sessionToken,
+                        defaults,
+                        groups,
+                        imageGroupId: suggested.imageGroupId,
+                        agentGroupId: suggested.agentGroupId,
+                        existingImageKey: existing.imageKey,
+                        existingAgentKey: existing.agentKey,
+                    });
+                    return;
+                }
+
+                toast.error("未能获取可用分组，请在 Sub2API 中手动创建密钥后导入。", workbenchMessageOptions.error);
             });
-
-            if (resolvedImageGroupId != null && resolvedAgentGroupId != null) {
-                await provisionAndImportSub2Api({
-                    srcHost,
-                    sessionToken,
-                    defaults,
-                    groups,
-                    imageGroupId: resolvedImageGroupId,
-                    agentGroupId: resolvedAgentGroupId,
-                    existingImageKey: existing.imageKey,
-                    existingAgentKey: existing.agentKey,
-                });
-                return;
-            }
-
-            if (groups.length >= 1) {
-                const suggested = suggestSub2ApiRoleGroupIds(groups, {
-                    imageGroupId: resolvedImageGroupId,
-                    agentGroupId: resolvedAgentGroupId,
-                });
-                toast.dismiss(loadingId);
-                setGroupPicker({
-                    srcHost,
-                    sessionToken,
-                    defaults,
-                    groups,
-                    imageGroupId: suggested.imageGroupId,
-                    agentGroupId: suggested.agentGroupId,
-                    existingImageKey: existing.imageKey,
-                    existingAgentKey: existing.agentKey,
-                });
-                return;
-            }
-
-            toast.error("未能获取可用分组，请在 Sub2API 中手动创建密钥后导入。", workbenchMessageOptions.error);
         } catch (error) {
             if (error instanceof Sub2ApiRequestError && error.code === "SUB2API_EMBED_KEY_EXISTS") {
                 toast.error("已存在「无限画布」相关密钥但无法读取明文，请在渠道设置中手动填写。", workbenchMessageOptions.error);
@@ -186,16 +192,16 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         setGroupSubmitting(true);
         const loadingId = toast.loading("正在导入 Sub2API 生图与 AI 助手渠道…");
         try {
-            await provisionAndImportSub2Api({
+            await withSub2ApiProvisionLock(groupPicker.srcHost, () => provisionAndImportSub2Api({
                 srcHost: groupPicker.srcHost,
                 sessionToken: groupPicker.sessionToken,
                 defaults: groupPicker.defaults,
                 groups: groupPicker.groups,
-                imageGroupId: groupPicker.imageGroupId,
-                agentGroupId: groupPicker.agentGroupId,
+                imageGroupId: groupPicker.imageGroupId!,
+                agentGroupId: groupPicker.agentGroupId!,
                 existingImageKey: groupPicker.existingImageKey,
                 existingAgentKey: groupPicker.existingAgentKey,
-            });
+            }));
             setGroupPicker(null);
         } catch (error) {
             if (error instanceof Sub2ApiRequestError && error.code === "SUB2API_EMBED_KEY_EXISTS") {
@@ -210,13 +216,15 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     };
 
     useEffect(() => {
-        if (handledEmbedParams.current) return;
-        const searchParams = new URLSearchParams(initialSearchRef.current ?? window.location.search);
+        const bootSearch = initialSearchRef.current ?? window.location.search;
+        if (handledEmbedParams.current || (bootSearch && handledEmbedBootSignature === bootSearch)) return;
+        const searchParams = new URLSearchParams(bootSearch);
         const srcHost = searchParams.get("src_host") || searchParams.get("srcHost");
         const sessionToken = searchParams.get("token");
 
         if (srcHost && sessionToken) {
             handledEmbedParams.current = true;
+            handledEmbedBootSignature = bootSearch;
             const embed = parseSub2ApiEmbedSearchParams(searchParams);
             applyEmbedPreferences(searchParams);
             stripSearchParams(embed.stripKeys);

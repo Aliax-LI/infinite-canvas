@@ -79,31 +79,90 @@ async function getSub2ApiKeyById(srcHost: string, sessionToken: string, id: numb
     return sub2ApiRequest<Sub2ApiKeyRecord>(srcHost, sessionToken, `/keys/${id}`, { method: "GET" });
 }
 
-export async function findSub2ApiEmbedKeys(srcHost: string, sessionToken: string): Promise<{ imageKey?: Sub2ApiKeyRecord; agentKey?: Sub2ApiKeyRecord }> {
+const provisionLocks = new Map<string, Promise<unknown>>();
+
+export function withSub2ApiProvisionLock<T>(srcHost: string, task: () => Promise<T>): Promise<T> {
+    const origin = normalizeSub2ApiHost(srcHost);
+    const lockName = `infinite-canvas:sub2api:${origin}`;
+    const runTask = () => {
+        if (typeof navigator !== "undefined" && typeof navigator.locks?.request === "function") {
+            return navigator.locks.request(lockName, { mode: "exclusive" }, task);
+        }
+        return task();
+    };
+    const previous = provisionLocks.get(origin) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(runTask);
+    provisionLocks.set(origin, current);
+    return current.finally(() => {
+        if (provisionLocks.get(origin) === current) provisionLocks.delete(origin);
+    });
+}
+
+function pickBestSub2ApiKey(candidates: Sub2ApiKeyRecord[], preferredPlaintext?: string): Sub2ApiKeyRecord | undefined {
+    if (candidates.length === 0) return undefined;
+    const preferred = preferredPlaintext?.trim();
+    const rank = (item: Sub2ApiKeyRecord) => [
+        !item.status || item.status === "active" ? 0 : 1,
+        preferred && item.key?.trim() === preferred ? 0 : 1,
+        isUsableApiKeyPlaintext(item.key) ? 0 : 1,
+    ];
+    return [...candidates].sort((left, right) => {
+        const leftRank = rank(left);
+        const rightRank = rank(right);
+        for (let index = 0; index < leftRank.length; index += 1) {
+            if (leftRank[index] !== rightRank[index]) return leftRank[index] - rightRank[index];
+        }
+        return left.id - right.id;
+    })[0];
+}
+
+export async function findSub2ApiEmbedKeys(
+    srcHost: string,
+    sessionToken: string,
+    localKeys?: { imageApiKey?: string; agentApiKey?: string },
+): Promise<{ imageKey?: Sub2ApiKeyRecord; agentKey?: Sub2ApiKeyRecord }> {
     const pageSize = 100;
-    let page = 1;
-    let total = Infinity;
-    let imageKey: Sub2ApiKeyRecord | undefined;
-    let agentKey: Sub2ApiKeyRecord | undefined;
-    while ((page - 1) * pageSize < total) {
-        const timezone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
-        const list = await sub2ApiRequest<Sub2ApiKeyList>(
+    const timezone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const fetchPage = (page: number, useSearch: boolean) => {
+        const searchParam = useSearch ? `&search=${encodeURIComponent("无限画布")}` : "";
+        return sub2ApiRequest<Sub2ApiKeyList>(
             srcHost,
             sessionToken,
-            `/keys?page=${page}&page_size=${pageSize}&sort_by=created_at&sort_order=desc&timezone=${timezone}`,
+            `/keys?page=${page}&page_size=${pageSize}${searchParam}&sort_by=created_at&sort_order=desc&timezone=${timezone}`,
             { method: "GET" },
         );
-        total = list.total ?? list.items?.length ?? 0;
-        for (const item of list.items ?? []) {
+    };
+
+    const imageCandidates: Sub2ApiKeyRecord[] = [];
+    const agentCandidates: Sub2ApiKeyRecord[] = [];
+    const collect = (items: Sub2ApiKeyRecord[]) => {
+        for (const item of items) {
             const name = item.name?.trim();
-            if (!imageKey && name === SUB2API_EMBED_IMAGE_KEY_NAME) imageKey = item;
-            if (!agentKey && name === SUB2API_EMBED_AGENT_KEY_NAME) agentKey = item;
+            if (name === SUB2API_EMBED_IMAGE_KEY_NAME) imageCandidates.push(item);
+            if (name === SUB2API_EMBED_AGENT_KEY_NAME) agentCandidates.push(item);
         }
-        if (imageKey && agentKey) break;
-        if (!list.items?.length || list.items.length < pageSize) break;
+    };
+
+    let page = 1;
+    let total = Infinity;
+    while ((page - 1) * pageSize < total) {
+        const list = await fetchPage(page, true);
+        const items = list.items ?? [];
+        if (page === 1 && items.length === 0) {
+            const fallbackList = await fetchPage(1, false);
+            collect(fallbackList.items ?? []);
+            break;
+        }
+        total = list.total ?? items.length;
+        collect(items);
+        if (items.length < pageSize) break;
         page += 1;
     }
-    return { imageKey, agentKey };
+
+    return {
+        imageKey: pickBestSub2ApiKey(imageCandidates, localKeys?.imageApiKey),
+        agentKey: pickBestSub2ApiKey(agentCandidates, localKeys?.agentApiKey),
+    };
 }
 
 async function resolvePlaintextFromRecord(srcHost: string, sessionToken: string, record: Sub2ApiKeyRecord) {
@@ -308,25 +367,43 @@ export function parseSub2ApiEmbedSearchParams(searchParams: URLSearchParams) {
     };
 }
 
-export async function createSub2ApiKey(srcHost: string, sessionToken: string, options?: { name?: string; groupId?: number | null }) {
+async function createSub2ApiKeyRecord(srcHost: string, sessionToken: string, options?: { name?: string; groupId?: number | null }) {
     const payload: { name: string; group_id?: number } = { name: options?.name?.trim() || SUB2API_EMBED_IMAGE_KEY_NAME };
     if (options?.groupId != null && Number.isFinite(options.groupId)) payload.group_id = options.groupId;
     const created = await sub2ApiRequest<Sub2ApiKeyRecord>(srcHost, sessionToken, "/keys", {
         method: "POST",
         body: JSON.stringify(payload),
     });
-    const apiKey = created?.key?.trim();
-    if (!apiKey) throw new Sub2ApiRequestError("Sub2API did not return an API key");
-    return apiKey;
+    if (!created?.key?.trim()) throw new Sub2ApiRequestError("Sub2API did not return an API key");
+    return created;
 }
 
-/** 按角色复用或创建密钥；传入新分组且与远端绑定不同时同步更新分组。 */
+async function deleteSub2ApiKey(srcHost: string, sessionToken: string, keyId: number) {
+    await sub2ApiRequest<unknown>(srcHost, sessionToken, `/keys/${keyId}`, { method: "DELETE" });
+}
+
+export async function createSub2ApiKey(srcHost: string, sessionToken: string, options?: { name?: string; groupId?: number | null }) {
+    const created = await createSub2ApiKeyRecord(srcHost, sessionToken, options);
+    return created.key.trim();
+}
+
+/** 按角色复用或创建密钥；传入新分组且与远端绑定不同时同步更新分组，并在创建后收敛并发重复项。 */
 export async function provisionSub2ApiRoleKey(
     srcHost: string,
     sessionToken: string,
     options: { keyName: string; groupId?: number | null; existing?: Sub2ApiKeyRecord; localApiKey?: string | null },
 ) {
-    const existing = options.existing;
+    const role = options.keyName === SUB2API_EMBED_AGENT_KEY_NAME ? "agentKey" : "imageKey";
+    const localKey = options.localApiKey?.trim();
+    let existing = options.existing;
+    if (!existing) {
+        const refetched = await findSub2ApiEmbedKeys(
+            srcHost,
+            sessionToken,
+            role === "agentKey" ? { agentApiKey: localKey } : { imageApiKey: localKey },
+        );
+        existing = refetched[role];
+    }
     if (existing) {
         const currentGroupId = existing.group_id ?? existing.group?.id;
         if (options.groupId != null && Number.isFinite(options.groupId) && currentGroupId !== options.groupId) {
@@ -334,9 +411,25 @@ export async function provisionSub2ApiRoleKey(
         }
         const fromRemote = await resolvePlaintextFromRecord(srcHost, sessionToken, existing);
         if (fromRemote) return fromRemote;
-        const local = options.localApiKey?.trim();
-        if (local) return local;
+        if (localKey) return localKey;
         throw new Sub2ApiRequestError("SUB2API_EMBED_KEY_EXISTS", "SUB2API_EMBED_KEY_EXISTS");
     }
-    return createSub2ApiKey(srcHost, sessionToken, { name: options.keyName, groupId: options.groupId });
+    const created = await createSub2ApiKeyRecord(srcHost, sessionToken, { name: options.keyName, groupId: options.groupId });
+    const createdKey = created.key.trim();
+    if (!isUsableApiKeyPlaintext(createdKey)) throw new Sub2ApiRequestError("Sub2API did not return an API key");
+
+    // 并发创建收敛：若已存在更小 id 的有效同名 Key，保留更早者并清理本次新建的副本。
+    if (created.id) {
+        const latest = await findSub2ApiEmbedKeys(srcHost, sessionToken).catch(() => null);
+        const winner = latest?.[role];
+        if (winner && winner.id !== created.id && winner.id < created.id && isUsableApiKeyPlaintext(winner.key)) {
+            await deleteSub2ApiKey(srcHost, sessionToken, created.id).catch(() => {});
+            const winnerGroupId = winner.group_id ?? winner.group?.id;
+            if (options.groupId != null && Number.isFinite(options.groupId) && winnerGroupId !== options.groupId) {
+                await updateSub2ApiKeyGroup(srcHost, sessionToken, winner.id, options.groupId).catch(() => {});
+            }
+            return winner.key.trim();
+        }
+    }
+    return createdKey;
 }
